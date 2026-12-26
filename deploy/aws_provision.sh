@@ -3,10 +3,11 @@
 # everything is tagged Project=blinkut and reused if it already exists.
 #   bash deploy/aws_provision.sh
 set -euo pipefail
+export MSYS_NO_PATHCONV=1  # Git Bash on Windows would otherwise rewrite /dev/sda1 into a Windows path
 cd "$(dirname "$0")/.."
 
 AWS="${AWS:-aws}"
-export AWS_DEFAULT_REGION="${AWS_REGION:-ap-south-1}"
+export AWS_DEFAULT_REGION="${AWS_REGION:-ap-southeast-2}"  # the only region the account's organization allows
 TYPE="${INSTANCE_TYPE:-t3.small}"
 KEY_NAME=blinkut-key
 KEY_FILE="$HOME/.ssh/blinkut-aws.pem"
@@ -49,8 +50,10 @@ INSTANCE=$($AWS ec2 describe-instances --filters Name=tag:Project,Values=blinkut
             Name=instance-state-name,Values=pending,running,stopping,stopped \
             --query 'Reservations[0].Instances[0].InstanceId' --output text)
 if [ "$INSTANCE" = "None" ]; then
-  AMI=$($AWS ssm get-parameter --name /aws/service/canonical/ubuntu/server/24.04/stable/current/amd64/hvm/ebs-gp3/ami-id \
-        --query Parameter.Value --output text)
+  # Latest Ubuntu 24.04 from Canonical's own AWS account (099720109477).
+  AMI=$($AWS ec2 describe-images --owners 099720109477 \
+        --filters 'Name=name,Values=ubuntu/images/hvm-ssd-gp3/ubuntu-noble-24.04-amd64-server-*' 'Name=state,Values=available' \
+        --query 'sort_by(Images,&CreationDate)[-1].ImageId' --output text)
   INSTANCE=$($AWS ec2 run-instances --image-id "$AMI" --instance-type "$TYPE" --key-name $KEY_NAME \
       --security-group-ids "$SG" --user-data file://deploy/bootstrap.sh \
       --block-device-mappings 'DeviceName=/dev/sda1,Ebs={VolumeSize=30,VolumeType=gp3,DeleteOnTermination=true}' \

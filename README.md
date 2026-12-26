@@ -43,7 +43,7 @@ python -m blinkut.notifier.main
 
 ## Deploy (AWS)
 
-One `t3.small` in `ap-south-1` running the same Compose stack behind Caddy (automatic HTTPS on an `sslip.io` name for the Elastic IP). With the AWS CLI configured:
+One `t3.small` in `ap-southeast-2` (the only region this account's organization allows) running the same Compose stack behind Caddy (automatic HTTPS on an `sslip.io` name for the Elastic IP). With the AWS CLI configured:
 
 ```bash
 IP=$(bash deploy/aws_provision.sh)   # key pair, security group, instance, Elastic IP (re-runnable)
