@@ -72,7 +72,7 @@ class UpstreamProxy(metaclass=Singleton):
     """Forwards to the owning service. Backpressure: caps concurrent upstream calls
     in this instance and sheds the rest with 429."""
 
-    PASS_HEADERS = ("retry-after", "x-cache")
+    PASS_HEADERS = ("retry-after", "x-catalog-cache")
 
     def __init__(self) -> None:
         self._inflight = 0

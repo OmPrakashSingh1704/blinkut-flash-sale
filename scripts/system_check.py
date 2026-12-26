@@ -122,10 +122,13 @@ class SystemCheck:
     async def check_cache(self):
         await self.http.get(f"/api/stores/{STORE}/products")
         r = await self.http.get(f"/api/stores/{STORE}/products")
-        expect(r.headers.get("x-cache") in ("HIT", "STALE"), f"second read was {r.headers.get('x-cache')}")
+        ours, cdn = r.headers.get("x-catalog-cache"), r.headers.get("x-cache", "")  # x-cache is set by a CDN, if any
+        from_cdn = cdn.startswith(("Hit from cloudfront", "RefreshHit"))
+        expect(ours in ("HIT", "STALE") or from_cdn, f"second read was not cached (ours={ours}, cdn={cdn or '-'})")
         page = (await self.http.get(f"/api/stores/{STORE}/products", params={"limit": 1})).json()
         expect(len(page["products"]) <= 1 and "next_cursor" in page, "pagination broken")
-        return f"second read served from cache ({r.headers['x-cache']}); pagination works"
+        where = f"CDN ({cdn})" if from_cdn else f"Redis ({ours})"
+        return f"second read served from cache: {where}; pagination works"
 
     async def check_checkout_saga(self):
         product, users = await self.setup(stock=3, users=2)

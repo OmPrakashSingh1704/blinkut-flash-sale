@@ -15,6 +15,12 @@ services:
 
   gateway:
     ports: !reset []
+    # Two processes: one Python process tops out at one core. Metrics from both are
+    # summed through files in a per-start tmpfs (Prometheus multiprocess mode).
+    environment:
+      WEB_CONCURRENCY: "2"
+      PROMETHEUS_MULTIPROC_DIR: /tmp/prom
+    tmpfs: ["/tmp/prom:mode=1777"]
 
   postgres:
     command: ["postgres", "-c", "max_connections=150", "-c", "shared_buffers=128MB",

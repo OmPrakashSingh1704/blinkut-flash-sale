@@ -80,7 +80,7 @@ async def list_products(store_id: str, limit: int = Query(default=50, ge=1, le=s
         body = None  # Redis trouble: the catalog copes on its own
     if body:
         metrics.page_cache.labels("gateway", "HIT").inc()
-        return Response(body, media_type="application/json", headers={"x-cache": "HIT"})
+        return Response(body, media_type="application/json", headers={"x-catalog-cache": "HIT"})
     metrics.page_cache.labels("gateway", "MISS").inc()
     return await upstream.forward(settings.catalog_url, f"/stores/{quote(store_id, safe='')}/products",
                                   params={"limit": limit, **({"cursor": cursor} if cursor else {})})

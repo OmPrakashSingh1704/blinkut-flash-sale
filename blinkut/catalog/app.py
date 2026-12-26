@@ -19,7 +19,7 @@ async def list_products(store_id: str, limit: int = Query(default=50, ge=1, le=s
                         cursor: str | None = Query(default=None, max_length=100)):
     body, cache_status = await service.list_products(store_id, limit, cursor)
     metrics.page_cache.labels("catalog", cache_status).inc()
-    return Response(body, media_type="application/json", headers={"x-cache": cache_status})
+    return Response(body, media_type="application/json", headers={"x-catalog-cache": cache_status})
 
 
 @app.get("/internal/products/{store_id}/{product_id}", response_model=Product)

@@ -34,7 +34,7 @@ class GatewayServesCachedPages(unittest.IsolatedAsyncioTestCase):
         await self.put_page("7", body)
         r = await self.client.get(f"/api/v1/stores/{self.store}/products", params={"limit": 5})
         self.assertEqual(r.status_code, 200)
-        self.assertEqual(r.headers["x-cache"], "HIT")
+        self.assertEqual(r.headers["x-catalog-cache"], "HIT")
         self.assertEqual(r.text, body)
         self.assertEqual(r.headers["api-version"], "1")
         self.assertTrue(r.headers["x-correlation-id"])
