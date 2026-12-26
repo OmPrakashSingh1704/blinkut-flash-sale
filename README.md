@@ -95,10 +95,10 @@ The concurrency tests hammer one item with 600 simultaneous buyers and check tha
 
 | Run | Requests/s | p95 | Error rate | Units sold | Oversell |
 |---|---|---|---|---|---|
-| Flash spike: 2,000 buyers, 500 units | 733 (most excess shed with 429) | 2.0 s | 0.00% | 500 / 500 | 0 |
-| Sustained: 300 buyers | 368 | 790 ms | 0.00% | — | 0 |
+| Flash spike: 2,000 buyers, 500 units | 907 (most excess shed with 429) | 1.3 s | 0.00% | 493 / 500 | 0 |
+| Sustained: 300 buyers | 683 | 410 ms | 0.00% | â€” | 0 |
 
-One 2-vCPU server, load generated from the same AWS region. Setup, the database check, and the four problems the test found and how each was fixed: [`docs/load-test.md`](docs/load-test.md).
+One 2-vCPU server, load generated from the same AWS region. Setup, the database check, and the problems the test found and how each was fixed: [`docs/load-test.md`](docs/load-test.md).
 
 ## Feature status
 
@@ -109,7 +109,7 @@ One 2-vCPU server, load generated from the same AWS region. Setup, the database 
 | M3 Checkout saga, mock provider, compensation, idempotency | Done |
 | M4 Outbox, idempotent consumers, per-product ordering, replay | Done (`tools.replay_catalog`) |
 | M5 Rate limit, waiting room, backpressure, caching | Done; overload sheds by queue time, never checkout or webhooks |
-| M6 Load test | Done, on the live deployment: 2,000-buyer spike sold 500 / 500 with **0 oversell**, **0.00% errors**, p95 2.0 s (shedding the excess with 429 + `Retry-After`); sustained 368 requests/s at p95 790 ms. Details: [`docs/load-test.md`](docs/load-test.md) |
+| M6 Load test | Done, on the live deployment: 2,000-buyer spike: **0 oversell**, **0.00% errors**, p95 1.3 s (shedding the excess with 429 + `Retry-After`); sustained 683 requests/s at p95 410 ms. Details: [`docs/load-test.md`](docs/load-test.md) |
 | M7 Correlated logs, RED metrics | Done |
 | M7 Dashboard, ops copilot / MCP server | Not started |
 | G1 Chaos test | Not started |

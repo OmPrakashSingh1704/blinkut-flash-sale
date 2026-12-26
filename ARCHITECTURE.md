@@ -54,9 +54,10 @@ flowchart LR
 - **Queue-time shedding.** Caddy stamps each request's arrival (`X-Request-Start`); the gateway answers 429 at once for anything that already waited over 500 ms, before doing any work. Caddy holds a bounded pool of connections to the gateway, so a spike queues cheaply in Caddy instead of overflowing the gateway's accept queue.
 - **Shedding by priority.** Checkout and payment webhooks are never shed: only buyers holding stock can check out, so that traffic is bounded by the stock, and turning it away would let holds expire unsold. Catalog reads and new reserves are shed first.
 - Sold-out items are flagged in Redis for one second, so repeat attempts skip Postgres.
+- The gateway answers fresh cached catalog pages straight from Redis (one round trip) and calls the catalog only on a miss.
 - The catalog serves from its own table and a Redis cache. It never calls inventory, so it stays up when inventory is slow.
 - Paginated catalog pages are cached per store version; any stock change bumps the version, retiring every page at once.
-- **Cache stampede protection.** During a sale the version changes constantly, so misses are frequent. Concurrent misses in one process share a single query (single-flight). Across instances only the holder of a short Redis lock rebuilds a page, and everyone else gets the last good copy (stale-while-revalidate, kept 60 s). Fresh entries get ±20% TTL jitter so they don't expire together. Checkout's price lookups are single-flighted too.
+- **Cache stampede protection.** During a sale the version changes constantly, so misses are frequent. Concurrent misses in one process share a single query (single-flight). Across instances only the holder of a short Redis lock rebuilds a page, and everyone else gets the last good copy (stale-while-revalidate, kept 60 s). Fresh entries get Â±20% TTL jitter so they don't expire together. Checkout's price lookups are single-flighted too.
 - If Redis is down, limits fail open and caches are skipped; correctness rests on Postgres alone.
 
 ## Trade-offs
@@ -68,8 +69,8 @@ flowchart LR
 
 ## What breaks first at 10x
 
-Measured on the live deployment (one 2-vCPU server, [`docs/load-test.md`](docs/load-test.md)): CPU in the Python gateway and catalog, plus Caddy's TLS, saturates first, at about 350 served requests/s; inventory and Postgres stay under 35%. So, in order:
+Measured on the live deployment (one 2-vCPU server, [`docs/load-test.md`](docs/load-test.md)): the single gateway process saturates first, at about 680 served requests/s, with Caddy's TLS on the other core; catalog, inventory and Postgres stay under 15%. So, in order:
 
-1. Run more gateway and catalog instances. They are stateless; limits and the waiting room are already shared through Redis.
-2. Serve cached catalog pages at the edge, so reads skip Python.
+1. Run more gateway processes or instances. The gateway is stateless; limits and the waiting room are already shared through Redis.
+2. More cores for TLS and the gateway.
 3. Then the single hot stock row: split an item's stock across several rows (buckets) and draw from them in turn, and move admission to a real queue.
