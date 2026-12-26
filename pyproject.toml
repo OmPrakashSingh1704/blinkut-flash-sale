@@ -14,6 +14,7 @@ dependencies = [
     "tzdata==2026.6",
     "httpx==0.29.0",
     "prometheus-client==0.27.0",
+    "uuid6==2025.0.1 ; python_full_version < '3.14'",  # uuid.uuid7 for Python 3.13 (built in from 3.14)
 ]
 
 [dependency-groups]

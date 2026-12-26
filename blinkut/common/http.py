@@ -7,7 +7,6 @@ import json as jsonlib
 import os
 import random
 import time
-import uuid
 from collections.abc import Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
@@ -21,6 +20,7 @@ from prometheus_client import CONTENT_TYPE_LATEST, REGISTRY, CollectorRegistry, 
 from .config import settings
 from .db import db
 from .log import correlation_id, log
+from .ids import uuid7
 from .metrics import metrics
 from .redisx import redis
 from .singleton import Singleton
@@ -239,7 +239,7 @@ class ObserveMiddleware:
             if name in _WANTED_HEADERS:
                 found[name] = value
         incoming = found.get(b"x-correlation-id", b"").decode("latin-1")
-        cid = incoming if incoming and len(incoming) <= 128 else str(uuid.uuid4())
+        cid = incoming if incoming and len(incoming) <= 128 else str(uuid7())
         context_token = correlation_id.set(cid)
         loop = asyncio.get_running_loop()
         started = loop.time()

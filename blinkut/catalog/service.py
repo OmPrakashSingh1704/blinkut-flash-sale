@@ -2,8 +2,6 @@
 and never calls inventory, so it stays up when inventory is slow or down."""
 
 import asyncio
-import random
-import uuid
 from collections.abc import Awaitable, Callable
 
 import asyncpg
@@ -11,12 +9,14 @@ from redis.exceptions import RedisError
 
 from ..common.config import settings
 from ..common.consumer import StreamConsumer
+from ..common.jitter import jitter
 from ..common.db import db
 from ..common.events import INVENTORY_STREAM
 from ..common.http import HttpError
 from ..common.page_cache import page_cache_keys as keys, page_cache_reader
 from ..common.redisx import redis
 from ..common.singleflight import SingleFlight
+from ..common.ids import uuid7
 from ..common.singleton import Singleton
 from .repository import catalog_repository as repo
 from .schemas import Product, ProductPage, ProductUpsert, StockChanged
@@ -60,7 +60,7 @@ class CatalogCache(metaclass=Singleton):
 
     async def _rebuild(self, fresh_key: str, page_id: str, loader) -> tuple[str, str]:
         stale_key, lock_key = keys.stale(page_id), keys.lock(fresh_key)
-        token = uuid.uuid4().hex
+        token = uuid7().hex
         try:
             locked = await redis.client.set(lock_key, token, nx=True, px=self.LOCK_MS)
         except Exception:
@@ -77,10 +77,9 @@ class CatalogCache(metaclass=Singleton):
                     return ready, "HIT"
         try:
             body = await loader()
-            ttl_ms = int(settings.catalog_cache_ttl_ms * random.uniform(0.8, 1.2))
             pipe = redis.client.pipeline(transaction=False)
-            pipe.set(fresh_key, body, px=ttl_ms)
-            pipe.set(stale_key, body, ex=self.STALE_TTL_S)
+            pipe.set(fresh_key, body, px=jitter(settings.catalog_cache_ttl_ms))
+            pipe.set(stale_key, body, ex=jitter(self.STALE_TTL_S))  # 48-72 s: always outlives the fresh copy
             await pipe.execute()
         except (ConnectionError, TimeoutError, RedisError):
             pass  # serve what we loaded even if we couldn't cache it

@@ -3,11 +3,12 @@ handling payment webhooks. The saga drives everything after the charge request."
 
 import hashlib
 import json
-import uuid
 
 from ..common.config import settings
 from ..common.db import db
 from ..common.http import HttpError
+from ..common.ids import new_id
+from ..common.jitter import jitter
 from ..common.log import log
 from ..common.redisx import redis
 from ..common.security import webhook_signer
@@ -51,7 +52,7 @@ class CheckoutService(metaclass=Singleton):
             log.warning("catalog unavailable", error=str(err))
         if price is not None:
             try:
-                await redis.client.set(key, price, ex=3600)
+                await redis.client.set(key, price, ex=jitter(3600))
             except Exception:
                 pass  # caching is best effort
             return price
@@ -99,7 +100,7 @@ class CheckoutService(metaclass=Singleton):
         # 4. Create the order, its event and the idempotency key in one commit. The unique
         #    reservation_id settles a race between two requests.
         async with db.transaction() as conn:
-            order = await orders.create(conn, f"ord_{uuid.uuid4().hex}", user_id, reservation_id, hold.store_id,
+            order = await orders.create(conn, new_id("ord_"), user_id, reservation_id, hold.store_id,
                                         hold.product_id, hold.qty, amount, settings.payment_timeout_seconds)
             if order:
                 await saga.publish(conn, "order.created", order)

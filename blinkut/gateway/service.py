@@ -2,7 +2,6 @@
 backpressure, forwarding, and the eval setup hook. Holds no state of its own."""
 
 import random
-import uuid
 
 from fastapi.responses import Response
 
@@ -12,6 +11,7 @@ from ..common.log import log
 from ..common.metrics import metrics
 from ..common.redisx import redis
 from ..common.security import tokens
+from ..common.ids import new_id
 from ..common.singleton import Singleton
 from .schemas import EvalSetupRequest, EvalSetupResponse, EvalUser
 
@@ -123,7 +123,7 @@ class EvalSetupService(metaclass=Singleton):
             raise HttpError(503, "SETUP_FAILED")
         users = []
         for _ in range(req.users):
-            uid = f"usr_{uuid.uuid4().hex[:16]}"
+            uid = new_id("usr_")  # the whole id: its start is the timestamp
             users.append(EvalUser(id=uid, token=tokens.issue(uid)))
         log.info("eval setup", store_id=req.store_id, product_id=req.product_id, stock=req.stock, users=req.users)
         return EvalSetupResponse(users=users, store_id=req.store_id, product_id=req.product_id, stock=req.stock)

@@ -5,6 +5,7 @@ Set when a reserve fails for lack of stock, for one second; cleared the moment
 units come back. A stale flag can cause a false "sold out" for at most a second;
 it can never cause an oversell, because only Postgres decides a reservation."""
 
+from .jitter import jitter
 from .redisx import redis
 from .singleton import Singleton
 
@@ -24,7 +25,7 @@ class SoldOutFlag(metaclass=Singleton):
 
     async def set(self, store_id: str, product_id: str) -> None:
         try:
-            await redis.client.set(self.key(store_id, product_id), "1", px=self.TTL_MS)
+            await redis.client.set(self.key(store_id, product_id), "1", px=jitter(self.TTL_MS))
         except Exception:
             pass
 

@@ -120,6 +120,10 @@ class StreamConsumer(metaclass=Singleton):
             batch.append((msg_id, fields, event))
         if not batch:
             return
+        # Apply in key order (the row each event changes, e.g. "<store>:<product>"), so
+        # consumers running on several servers lock rows in the same order and can't
+        # deadlock. The sort is stable: one key's events keep their stream order.
+        batch.sort(key=lambda item: str(item[2].get("key", "")))
         applied = []  # (msg_id, event, changed); changed is None for a repeat
         try:
             async with db.transaction() as conn:

@@ -38,8 +38,10 @@ services:
 
   redis:
     restart: unless-stopped  # back after a reboot, like the services
-    command: ["redis-server", "--appendonly", "yes", "--maxmemory", "200mb", "--maxmemory-policy", "noeviction"]
-    deploy: { resources: { limits: { memory: 256m } } }
+    # Never evicts (that would drop events); refuses writes when full instead. The two event
+    # streams are capped at ~120 MB each (STREAM_MAXLEN); the rest is caches and markers.
+    command: ["redis-server", "--appendonly", "yes", "--maxmemory", "512mb", "--maxmemory-policy", "noeviction"]
+    deploy: { resources: { limits: { memory: 600m } } }
 
   # Postgres allows 150 connections. Pools, per process: catalog 15, inventory 2 x 25,
   # checkout 2 x 20, notifier 5, ops 5 = 115, leaving room for migrations and psql.

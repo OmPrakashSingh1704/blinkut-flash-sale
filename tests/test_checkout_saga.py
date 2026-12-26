@@ -150,7 +150,12 @@ class Recorder(StreamConsumer):
     """Writes each event id to a table; an event whose payload says so raises."""
     stream, group, schema = "test-batch", "test-batch", "checkout"
 
+    def __init__(self):
+        super().__init__()
+        self.order: list[str] = []
+
     async def apply(self, conn, event):
+        self.order.append(f'{event["key"]}{event["data"].get("n", "")}')
         if event["data"].get("explode"):
             raise RuntimeError("bad event")
         await conn.execute("INSERT INTO batch_probe (event_id) VALUES ($1)", event["event_id"])
@@ -207,6 +212,15 @@ class BatchedConsumer(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("1-0", self.redis.acked)  # the bad one stays pending for a retry
         self.assertEqual(len(self.redis.dead), 1)  # the unparseable one went to the DLQ once
         self.assertEqual(sorted(self.redis.acked), ["0-0", "2-0", "9-0"])
+
+    async def test_applied_in_key_order_keeping_each_keys_order(self):
+        # Two consumers locking rows in different orders deadlock; key order prevents it.
+        entries = [(f"{i}-0", {"event": json.dumps(make_event("probe", key, {"n": i}))})
+                   for i, key in enumerate(["b", "a", "b", "a"])]
+        recorder = Recorder()
+        await recorder._process_batch(entries)
+        self.assertEqual(recorder.order, ["a1", "a3", "b0", "b2"])
+        self.assertEqual(len(self.redis.acked), 4)
 
 
 if __name__ == "__main__":

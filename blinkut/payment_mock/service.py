@@ -4,10 +4,11 @@ sometimes never arrive at all."""
 
 import asyncio
 import random
-import uuid
 
 from ..common.config import settings
 from ..common.http import service_client
+from ..common.ids import new_id
+from ..common.jitter import jitter_up
 from ..common.log import correlation_id, log
 from ..common.redisx import redis
 from ..common.security import webhook_signer
@@ -33,9 +34,9 @@ class PaymentProvider(metaclass=Singleton):
 
     async def _payment_id_for(self, order_id: str) -> tuple[str, bool]:
         """Idempotent by order id. Returns the payment id and whether it is new."""
-        candidate = f"pay_{uuid.uuid4().hex}"
+        candidate = new_id("pay_")
         try:
-            if await redis.client.set(f"charge:{order_id}", candidate, nx=True, ex=86_400):
+            if await redis.client.set(f"charge:{order_id}", candidate, nx=True, ex=jitter_up(86_400)):
                 return candidate, True
             return await redis.client.get(f"charge:{order_id}"), False
         except Exception:
@@ -62,7 +63,7 @@ class PaymentProvider(metaclass=Singleton):
         if outcome == "drop":
             log.info("webhook dropped on purpose", order_id=req.order_id)
             return
-        event = PaymentWebhook(id=f"evt_{uuid.uuid4().hex}",
+        event = PaymentWebhook(id=new_id("evt_"),
                                type="payment.succeeded" if outcome == "succeed" else "payment.failed",
                                order_id=req.order_id, payment_id=payment_id, amount_paise=req.amount_paise)
         await self._deliver(req.webhook_url, event, cid)

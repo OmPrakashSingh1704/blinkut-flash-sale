@@ -1,7 +1,7 @@
-import uuid
 from datetime import datetime, timezone
 
 from .config import settings
+from .ids import uuid7
 from .log import correlation_id
 
 INVENTORY_STREAM = "inventory.events"
@@ -23,7 +23,7 @@ def check_version(event: dict) -> None:
 def make_event(type_: str, key: str, data: dict) -> dict:
     """The envelope every event uses. docs/events.md lists the data for each type."""
     return {
-        "event_id": str(uuid.uuid4()),
+        "event_id": str(uuid7()),
         "type": type_,
         "schema_version": SCHEMA_VERSION,
         "occurred_at": datetime.now(timezone.utc).isoformat(),

@@ -53,7 +53,11 @@ class Settings(metaclass=Singleton):
 
         # Events
         self.outbox_batch = _int("OUTBOX_BATCH", 200)
-        self.stream_maxlen = _int("STREAM_MAXLEN", 1_000_000)
+        # Events kept per stream (approximately). It has to fit in Redis's memory (about
+        # 600 bytes an event: 200,000 is ~120 MB) and bounds how far a stopped consumer can
+        # fall behind (~4 minutes of a 200-checkouts/s sale) before it misses events. Every
+        # event also stays in its service's outbox table in Postgres.
+        self.stream_maxlen = _int("STREAM_MAXLEN", 200_000)
         self.max_deliveries = _int("MAX_DELIVERIES", 5)
         self.retry_idle_ms = _int("RETRY_IDLE_MS", 5_000)
 

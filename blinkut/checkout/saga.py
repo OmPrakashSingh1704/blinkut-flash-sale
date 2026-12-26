@@ -15,6 +15,7 @@ import asyncpg
 from ..common.config import settings
 from ..common.db import db
 from ..common.events import CHECKOUT_STREAM, make_event
+from ..common.jitter import jitter_up
 from ..common.log import log
 from ..common.metrics import metrics
 from ..common.outbox import outbox
@@ -47,7 +48,7 @@ class CheckoutSaga(metaclass=Singleton):
         await payment_client.charge(order.id, order.amount_paise, mock_outcome)
         try:
             await redis.client.set(self._sent_key(order.id), 1,
-                                   ex=int(settings.payment_timeout_seconds + settings.hold_margin_seconds))
+                                   ex=jitter_up(settings.payment_timeout_seconds + settings.hold_margin_seconds))
         except Exception:
             pass
 

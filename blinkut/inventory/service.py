@@ -2,7 +2,6 @@
 and product; every stock change publishes an event through the outbox."""
 
 import asyncio
-import uuid
 
 import asyncpg
 
@@ -15,6 +14,7 @@ from ..common.metrics import metrics
 from ..common.outbox import outbox
 from ..common.redisx import redis
 from ..common.singleton import Singleton
+from ..common.ids import new_id
 from ..common.sold_out import sold_out_flag
 from .repository import inventory_repository as repo
 from .schemas import ReserveRequest, ReserveResponse, Reservation, StockLevel
@@ -51,7 +51,7 @@ class InventoryService(metaclass=Singleton):
                 metrics.reservations.labels("sold_out").inc()
                 await sold_out_flag.set(req.store_id, req.product_id)
                 raise HttpError(409, "SOLD_OUT")
-            reservation = await repo.create_reservation(conn, f"res_{uuid.uuid4().hex}", req.store_id,
+            reservation = await repo.create_reservation(conn, new_id("res_"), req.store_id,
                                                         req.product_id, req.user_id, req.qty, ttl)
             await self._publish_stock(conn, "inventory.reserved", stock, reservation_id=reservation.id, qty=req.qty)
         metrics.reservations.labels("ok").inc()
