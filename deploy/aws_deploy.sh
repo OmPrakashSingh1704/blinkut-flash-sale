@@ -36,7 +36,9 @@ PUBLIC="${PUBLIC_URL:-https://$HOST}"
 sed -i '/^GRAFANA_ROOT_URL=/d' .env; echo "GRAFANA_ROOT_URL=${PUBLIC%/}/grafana/" >> .env
 sudo docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build --remove-orphans
 # The Caddyfile is a single-file mount; git replaces the file, so restart Caddy to read the new one.
-sudo docker compose -f docker-compose.yml -f docker-compose.prod.yml restart caddy
+# These read config files mounted from the repo; `up` does not recreate them when only
+# those files change, and Grafana reads data sources only at start.
+sudo docker compose -f docker-compose.yml -f docker-compose.prod.yml restart caddy grafana prometheus loki vector
 sudo docker image prune -f >/dev/null
 REMOTE
 
