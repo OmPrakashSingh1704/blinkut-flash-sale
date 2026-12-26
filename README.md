@@ -41,6 +41,18 @@ uvicorn blinkut.gateway.app:app --port 3000      # and likewise catalog 3001, in
 python -m blinkut.notifier.main
 ```
 
+## Deploy (AWS)
+
+One `t3.small` in `ap-south-1` running the same Compose stack behind Caddy (automatic HTTPS on an `sslip.io` name for the Elastic IP). With the AWS CLI configured:
+
+```bash
+IP=$(bash deploy/aws_provision.sh)   # key pair, security group, instance, Elastic IP (re-runnable)
+bash deploy/aws_deploy.sh "$IP"      # pull main, generate secrets on the server, start, wait for HTTPS
+python scripts/system_check.py --base-url "https://${IP//./-}.sslip.io"
+```
+
+`docker-compose.prod.yml` publishes only Caddy (80/443), binds Prometheus to localhost, and caps memory for a 2 GB machine (with 2 GB swap).
+
 ## Test logins
 
 There are no fixed accounts. Create users and stock in one call (needs `EVAL_ENABLED=1`):

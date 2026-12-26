@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+# Deploys the latest main to the server and waits until it answers over HTTPS.
+#   bash deploy/aws_deploy.sh <public-ip>
+set -euo pipefail
+IP="${1:?usage: aws_deploy.sh <public-ip>}"
+KEY_FILE="${KEY_FILE:-$HOME/.ssh/blinkut-aws.pem}"
+HOST="${IP//./-}.sslip.io"
+SSH=(ssh -i "$KEY_FILE" -o StrictHostKeyChecking=accept-new -o ConnectTimeout=10 "ubuntu@$IP")
+
+echo "== waiting for first-boot setup (Docker install) to finish"
+for _ in $(seq 1 60); do
+  "${SSH[@]}" test -f .bootstrap-done 2>/dev/null && break
+  sleep 10
+done
+"${SSH[@]}" test -f .bootstrap-done || { echo "bootstrap never finished; check /var/log/cloud-init-output.log" >&2; exit 1; }
+
+echo "== deploying to https://$HOST"
+"${SSH[@]}" bash -s -- "$HOST" <<'REMOTE'
+set -euo pipefail
+HOST="$1"
+cd ~/app
+git fetch -q origin main && git reset -q --hard origin/main
+if [ ! -f .env ]; then
+  # Secrets are generated here and never leave the server.
+  cp .env.example .env
+  sed -i "s/^JWT_SECRET=.*/JWT_SECRET=$(openssl rand -hex 32)/; s/^INTERNAL_TOKEN=.*/INTERNAL_TOKEN=$(openssl rand -hex 32)/" .env
+  echo "QUIET_REQUEST_LOGS=1" >> .env
+fi
+grep -q '^SITE_ADDRESS=' .env && sed -i "s/^SITE_ADDRESS=.*/SITE_ADDRESS=$HOST/" .env || echo "SITE_ADDRESS=$HOST" >> .env
+grep -q '^EVAL_ENABLED=1' .env || echo "EVAL_ENABLED=1" >> .env
+sudo docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build --remove-orphans
+sudo docker image prune -f >/dev/null
+REMOTE
+
+echo "== waiting for https://$HOST to answer (first certificate can take a minute)"
+for _ in $(seq 1 40); do
+  curl -fsS "https://$HOST/healthz" >/dev/null 2>&1 && { echo "LIVE: https://$HOST"; exit 0; }
+  sleep 5
+done
+echo "not answering yet over HTTPS; check: ssh ... 'cd app && sudo docker compose logs caddy gateway'" >&2
+exit 1

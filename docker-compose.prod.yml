@@ -1,0 +1,39 @@
+# Production override for a single small server (2 GB RAM):
+#   docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build
+# Only Caddy is reachable from outside (80/443). Prometheus listens on localhost only.
+services:
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    ports: ["80:80", "443:443"]
+    environment:
+      SITE_ADDRESS: ${SITE_ADDRESS:?set SITE_ADDRESS in .env}
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddydata:/data
+    depends_on: [gateway]
+
+  gateway:
+    ports: !reset []
+
+  postgres:
+    command: ["postgres", "-c", "max_connections=150", "-c", "shared_buffers=128MB",
+              "-c", "effective_cache_size=384MB", "-c", "work_mem=4MB"]
+    deploy: { resources: { limits: { memory: 512m } } }
+
+  redis:
+    command: ["redis-server", "--appendonly", "yes", "--maxmemory", "200mb", "--maxmemory-policy", "noeviction"]
+    deploy: { resources: { limits: { memory: 256m } } }
+
+  catalog:      { environment: { PG_POOL_MAX: "15" }, deploy: { resources: { limits: { memory: 192m } } } }
+  inventory:    { environment: { PG_POOL_MAX: "30" }, deploy: { resources: { limits: { memory: 192m } } } }
+  checkout:     { environment: { PG_POOL_MAX: "20", CATALOG_URL: http://catalog:3001, INVENTORY_URL: http://inventory:3002, PAYMENT_URL: http://payment-mock:3004, CHECKOUT_URL: http://checkout:3003 }, deploy: { resources: { limits: { memory: 192m } } } }
+  payment-mock: { deploy: { resources: { limits: { memory: 128m } } } }
+  notifier:     { environment: { PG_POOL_MAX: "5" }, deploy: { resources: { limits: { memory: 128m } } } }
+
+  prometheus:
+    ports: !override ["127.0.0.1:9090:9090"]
+    deploy: { resources: { limits: { memory: 256m } } }
+
+volumes:
+  caddydata:
