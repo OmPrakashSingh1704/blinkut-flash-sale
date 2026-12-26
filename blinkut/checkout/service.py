@@ -78,14 +78,14 @@ class CheckoutService(metaclass=Singleton):
         pool = db.pool
 
         # 1. Same key seen before: return the same order, or refuse a different request.
-        seen = await keys.find(pool, user_id, idempotency_key)
-        if seen:
-            if seen["request_hash"] != request_hash:
+        #    (One query answers both this and step 2.)
+        seen_hash, seen_order_id, existing = await orders.prior(pool, user_id, idempotency_key, reservation_id)
+        if seen_hash:
+            if seen_hash != request_hash:
                 raise HttpError(422, "IDEMPOTENCY_KEY_REUSED", "This key was used for a different reservation")
-            return await orders.get(pool, seen["order_id"]), False
+            return await orders.get(pool, seen_order_id), False
 
         # 2. One order per reservation, whatever key the client sends.
-        existing = await orders.by_reservation(pool, reservation_id)
         if existing:
             if existing.user_id != user_id:
                 raise HttpError(404, "RESERVATION_NOT_FOUND")
@@ -96,24 +96,22 @@ class CheckoutService(metaclass=Singleton):
         hold = await self._claim_hold(reservation_id, user_id)
         amount = await self.unit_price(hold.store_id, hold.product_id) * hold.qty
 
-        # 4. Create the order. The unique reservation_id settles a race between two requests.
+        # 4. Create the order, its event and the idempotency key in one commit. The unique
+        #    reservation_id settles a race between two requests.
         async with db.transaction() as conn:
             order = await orders.create(conn, f"ord_{uuid.uuid4().hex}", user_id, reservation_id, hold.store_id,
                                         hold.product_id, hold.qty, amount, settings.payment_timeout_seconds)
             if order:
                 await saga.publish(conn, "order.created", order)
+                await keys.remember(conn, user_id, idempotency_key, request_hash, order.id)
         if order is None:
             order = await orders.by_reservation(pool, reservation_id)
             await keys.remember(pool, user_id, idempotency_key, request_hash, order.id)
             return order, False
-        await keys.remember(pool, user_id, idempotency_key, request_hash, order.id)
 
-        # 5. Ask for payment. If this fails, the sweeper retries it.
-        try:
-            await saga.request_charge(order, mock_outcome)
-            order = await orders.get(pool, order.id)
-        except Exception as err:
-            log.warning("charge request failed, sweeper will retry", order_id=order.id, error=str(err))
+        # 5. Ask for payment without waiting: the buyer gets PENDING_PAYMENT now, and the
+        #    webhook moves the order on. If the request fails, the sweeper retries it.
+        saga.charge_in_background(order, mock_outcome)
         log.info("order created", order_id=order.id, reservation_id=reservation_id, amount_paise=amount)
         return order, True
 
@@ -149,18 +147,26 @@ class CheckoutService(metaclass=Singleton):
             raise HttpError(400, "INVALID_JSON")
         event = self.parse_webhook(raw, payload)
 
-        # Providers redeliver: record each event once and ignore repeats.
-        if not await payment_event_repository.record_once(db.pool, event, payload):
-            return WebhookAck(duplicate=True)
-        log.info("payment webhook", order_id=event.order_id, outcome=event.outcome, event_id=event.event_id)
-        try:
-            if event.outcome == "succeeded":
-                await saga.on_paid(event.order_id, event.payment_id)
+        # Providers redeliver: record each event once and ignore repeats. The record and the
+        # order's move commit together: if the move fails, so does the record, and the
+        # provider's retry is processed instead of being dropped as a duplicate.
+        succeeded = event.outcome == "succeeded"
+        async with db.transaction() as conn:
+            if not await payment_event_repository.record_once(conn, event, payload):
+                return WebhookAck(duplicate=True)
+            if succeeded:
+                moved = await saga.mark_paid(conn, event.order_id, event.payment_id)
             else:
-                await saga.fail(event.order_id, "PAYMENT_FAILED")
-        except Exception as err:
-            # The state change is saved; the sweeper finishes the remaining steps.
-            log.warning("webhook follow-up failed, sweeper will retry", order_id=event.order_id, error=str(err))
+                moved = await saga.mark_failed(conn, event.order_id, "PAYMENT_FAILED")
+        log.info("payment webhook", order_id=event.order_id, outcome=event.outcome, event_id=event.event_id)
+        if moved:
+            try:  # inventory steps; the state change is saved, so the sweeper finishes them if this fails
+                if succeeded:
+                    await saga.confirm(event.order_id, moved)
+                else:
+                    await saga.cancel(event.order_id, moved)
+            except Exception as err:
+                log.warning("webhook follow-up failed, sweeper will retry", order_id=event.order_id, error=str(err))
         return WebhookAck()
 
 

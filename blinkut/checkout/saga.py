@@ -27,6 +27,9 @@ SCHEMA = "checkout"
 
 
 class CheckoutSaga(metaclass=Singleton):
+    def __init__(self) -> None:
+        self._charges: set[asyncio.Task] = set()  # strong references, so running charges aren't collected
+
     async def publish(self, conn: asyncpg.Connection, type_: str, order: Order) -> None:
         await outbox.enqueue(conn, SCHEMA, CHECKOUT_STREAM, make_event(type_, order.id, {
             "order_id": order.id, "user_id": order.user_id, "reservation_id": order.reservation_id,
@@ -39,18 +42,33 @@ class CheckoutSaga(metaclass=Singleton):
         result = await payment_client.charge(order.id, order.amount_paise, mock_outcome)
         await orders.set_payment_id(db.pool, order.id, result.payment_id)
 
-    async def on_paid(self, order_id: str, payment_id: str | None) -> None:
-        async with db.transaction() as conn:
-            order = await orders.transition(conn, order_id, "PENDING_PAYMENT", "PAID", payment_id=payment_id)
-            if order is None:
-                if await orders.flag_refund(conn, order_id, payment_id):
-                    log.warning("payment arrived for a cancelled order, refunding", order_id=order_id)
-                return
-            await self.publish(conn, "order.paid", order)
-        await self.confirm(order_id)
+    def charge_in_background(self, order: Order, mock_outcome: str | None = None) -> None:
+        """Checkout answers without waiting for the provider. If this fails, the sweeper
+        charges again (the order id is the provider's idempotency key, so never twice)."""
+        task = asyncio.create_task(self.request_charge(order, mock_outcome))
+        self._charges.add(task)
+        task.add_done_callback(lambda t, order_id=order.id: self._charge_done(t, order_id))
 
-    async def confirm(self, order_id: str) -> None:
-        order = await orders.get(db.pool, order_id)
+    def _charge_done(self, task: asyncio.Task, order_id: str) -> None:
+        self._charges.discard(task)
+        if not task.cancelled() and task.exception() is not None:
+            log.warning("charge request failed, sweeper will retry", order_id=order_id, error=str(task.exception()))
+
+    async def mark_paid(self, conn: asyncpg.Connection, order_id: str, payment_id: str | None) -> Order | None:
+        """Runs in the webhook's transaction, so the event is recorded only if the order moves too."""
+        order = await orders.transition(conn, order_id, "PENDING_PAYMENT", "PAID", payment_id=payment_id)
+        if order is None:
+            if await orders.flag_refund(conn, order_id, payment_id):
+                log.warning("payment arrived for a cancelled order, refunding", order_id=order_id)
+            return None
+        await self.publish(conn, "order.paid", order)
+        return order
+
+    async def mark_failed(self, conn, order_id: str, reason: str) -> Order | None:
+        return await orders.transition(conn, order_id, "PENDING_PAYMENT", "CANCELLING", failure_reason=reason)
+
+    async def confirm(self, order_id: str, order: Order | None = None) -> None:
+        order = order or await orders.get(db.pool, order_id)
         r = await inventory_client.confirm(order.reservation_id)
         if r.status_code >= 500:
             r.raise_for_status()  # leave it PAID; the sweeper retries
@@ -68,12 +86,13 @@ class CheckoutSaga(metaclass=Singleton):
                     await self.publish(conn, "order.cancelled", done)
 
     async def fail(self, order_id: str, reason: str) -> None:
-        if await orders.transition(db.pool, order_id, "PENDING_PAYMENT", "CANCELLING", failure_reason=reason):
-            await self.cancel(order_id)
+        order = await self.mark_failed(db.pool, order_id, reason)
+        if order:
+            await self.cancel(order_id, order)
 
-    async def cancel(self, order_id: str) -> None:
+    async def cancel(self, order_id: str, order: Order | None = None) -> None:
         """Compensation: release the inventory hold, then mark the order cancelled."""
-        order = await orders.get(db.pool, order_id)
+        order = order or await orders.get(db.pool, order_id)
         r = await inventory_client.release(order.reservation_id, "order_cancelled")
         if r.status_code not in (200, 404):
             if r.status_code == 409:

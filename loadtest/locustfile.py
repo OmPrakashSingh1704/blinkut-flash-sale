@@ -203,6 +203,46 @@ class WideBuyer(FastHttpUser):
                     break
 
 
+class CheckoutBuyer(FastHttpUser):
+    """Checkout at full rate: the step that fell over at 3,000 requests/s last year.
+    Seed far more stock than the run can sell (seed_catalog.py --stock 300), so every
+    reserve succeeds and every buyer goes straight to checkout, again and again.
+
+    Run with the class name: locust -f loadtest/locustfile.py CheckoutBuyer ..."""
+    wait_time = between(0.05, 0.2)
+
+    def on_start(self):
+        self.headers = {"Authorization": f"Bearer {_tokens[next(_next) % len(_tokens)]}"}
+
+    @task
+    def buy(self):
+        item = {"store_id": random.choice(_wide["stores"]), "product_id": random.choice(_wide["products"]), "qty": 1}
+        with self.client.post("/api/cart/reserve", headers=self.headers, json=item, name="POST reserve",
+                              catch_response=True) as r:
+            if r.status_code == 201:
+                _outcome("reserve 201")
+                reservation_id = r.json()["reservation_id"]
+            else:
+                if r.status_code in (409, 429):
+                    r.success()
+                    _outcome(f"reserve {r.status_code}")
+                    gevent.sleep(_retry_after(r) if r.status_code == 429 else 0)
+                else:
+                    r.failure(f"unexpected {r.status_code}")
+                return
+        key = str(uuid.uuid4())
+        for _ in range(5):
+            with self.client.post("/api/checkout", name="POST checkout", catch_response=True,
+                                  json={"reservation_id": reservation_id},
+                                  headers={**self.headers, "Idempotency-Key": key}) as c:
+                backoff = _shed_or_check(c, 200, 201)
+                if c.status_code in (200, 201):
+                    _outcome("checkout ok")
+            if not backoff:
+                break
+            gevent.sleep(backoff)
+
+
 def _real(stats) -> StatsEntry:
     total = StatsEntry(stats, "real", "", use_response_times_cache=False)
     for entry in stats.entries.values():

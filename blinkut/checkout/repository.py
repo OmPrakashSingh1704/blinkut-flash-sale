@@ -13,6 +13,17 @@ def _order(row) -> Order | None:
 
 
 class OrderRepository(metaclass=Singleton):
+    async def prior(self, conn, user_id: str, key: str, reservation_id: str):
+        """Both checks a checkout starts with, in one round trip: has this idempotency key
+        been used (its request hash and order id), and does the reservation already have an order?"""
+        row = await conn.fetchrow(
+            """SELECT k.request_hash, k.order_id AS key_order_id,
+                      (SELECT to_jsonb(o) FROM checkout.orders o WHERE o.reservation_id = $3) AS existing
+                 FROM (SELECT 1) AS one
+                 LEFT JOIN checkout.idempotency_keys k ON k.user_id = $1 AND k.key = $2""",
+            user_id, key, reservation_id)
+        return row["request_hash"], row["key_order_id"], _order(row["existing"])
+
     async def get(self, conn, order_id: str) -> Order | None:
         return _order(await conn.fetchrow("SELECT * FROM checkout.orders WHERE id = $1", order_id))
 
@@ -88,11 +99,6 @@ class OrderRepository(metaclass=Singleton):
 
 
 class IdempotencyRepository(metaclass=Singleton):
-    async def find(self, conn, user_id: str, key: str):
-        return await conn.fetchrow(
-            "SELECT request_hash, order_id FROM checkout.idempotency_keys WHERE user_id = $1 AND key = $2",
-            user_id, key)
-
     async def remember(self, conn, user_id: str, key: str, request_hash: str, order_id: str) -> None:
         await conn.execute(
             """INSERT INTO checkout.idempotency_keys (user_id, key, request_hash, order_id)

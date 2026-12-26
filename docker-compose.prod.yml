@@ -39,10 +39,27 @@ services:
     command: ["redis-server", "--appendonly", "yes", "--maxmemory", "200mb", "--maxmemory-policy", "noeviction"]
     deploy: { resources: { limits: { memory: 256m } } }
 
+  # Postgres allows 150 connections. Pools, per process: catalog 15, inventory 2 x 25,
+  # checkout 2 x 20, notifier 5, ops 5 = 115, leaving room for migrations and psql.
   catalog:      { environment: { PG_POOL_MAX: "15" }, deploy: { resources: { limits: { memory: 192m } } } }
-  inventory:    { environment: { PG_POOL_MAX: "30" }, deploy: { resources: { limits: { memory: 192m } } } }
-  checkout:     { environment: { PG_POOL_MAX: "20", CATALOG_URL: http://catalog:3001, INVENTORY_URL: http://inventory:3002, PAYMENT_URL: http://payment-mock:3004, CHECKOUT_URL: http://checkout:3003 }, deploy: { resources: { limits: { memory: 192m } } } }
-  payment-mock: { deploy: { resources: { limits: { memory: 128m } } } }
+  # Inventory, checkout and the payment mock run 2 processes each, like the gateway: one
+  # Python process tops out at one core. Their background jobs (expiry and saga sweepers,
+  # outbox relays, consumers) are safe to run twice: conditional updates, SKIP LOCKED,
+  # and charges and refunds keyed on the order id.
+  inventory:
+    environment: { PG_POOL_MAX: "25", WEB_CONCURRENCY: "2", PROMETHEUS_MULTIPROC_DIR: /tmp/prom }
+    tmpfs: ["/tmp/prom:mode=1777"]
+    deploy: { resources: { limits: { memory: 256m } } }
+  checkout:
+    environment: { PG_POOL_MAX: "20", WEB_CONCURRENCY: "2", PROMETHEUS_MULTIPROC_DIR: /tmp/prom,
+                   CATALOG_URL: http://catalog:3001, INVENTORY_URL: http://inventory:3002,
+                   PAYMENT_URL: http://payment-mock:3004, CHECKOUT_URL: http://checkout:3003 }
+    tmpfs: ["/tmp/prom:mode=1777"]
+    deploy: { resources: { limits: { memory: 256m } } }
+  payment-mock:
+    environment: { WEB_CONCURRENCY: "2", PROMETHEUS_MULTIPROC_DIR: /tmp/prom }
+    tmpfs: ["/tmp/prom:mode=1777"]
+    deploy: { resources: { limits: { memory: 160m } } }
   notifier:     { environment: { PG_POOL_MAX: "5" }, deploy: { resources: { limits: { memory: 128m } } } }
 
   prometheus:
@@ -55,6 +72,7 @@ services:
     deploy: { resources: { limits: { memory: 320m } } }
   ops:
     ports: !reset []
+    environment: { PG_POOL_MAX: "5" }
     deploy: { resources: { limits: { memory: 160m } } }
   loki:
     deploy: { resources: { limits: { memory: 256m } } }

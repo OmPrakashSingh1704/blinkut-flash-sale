@@ -1,0 +1,159 @@
+"""Checkout's transactions and batched event handling. Needs a Postgres in
+TEST_DATABASE_URL (it creates its own tables).  python -m unittest tests.test_checkout_saga -v"""
+
+import json
+import os
+import unittest
+import uuid
+from unittest import mock
+
+from blinkut.common import consumer as consumer_module
+from blinkut.common.consumer import StreamConsumer
+from blinkut.common.db import db
+from blinkut.common.events import make_event
+from blinkut.common.http import HttpError
+from blinkut.common.security import webhook_signer
+from blinkut.checkout.repository import order_repository as orders
+from blinkut.checkout.saga import checkout_saga as saga
+from blinkut.checkout.schemas import HeldReservation
+from blinkut.checkout.service import checkout_service as service
+from tools.migrate import migrate
+
+DSN = os.environ.get("TEST_DATABASE_URL")
+
+
+@unittest.skipUnless(DSN, "set TEST_DATABASE_URL to run")
+class CheckoutTransactions(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        await migrate(DSN)
+        await db.connect(DSN)
+        self.user = f"usr_{uuid.uuid4().hex[:12]}"
+        patches = [
+            mock.patch.object(service, "_claim_hold", side_effect=self._hold),
+            mock.patch.object(service, "unit_price", return_value=9900),
+            mock.patch.object(saga, "charge_in_background"),  # no provider here
+            mock.patch.object(saga, "confirm"),  # no inventory here
+            mock.patch.object(saga, "cancel"),
+        ]
+        for p in patches:
+            p.start()
+            self.addCleanup(p.stop)
+
+    async def asyncTearDown(self):
+        await db.close()
+
+    async def _hold(self, reservation_id, user_id):
+        return HeldReservation(id=reservation_id, store_id="s1", product_id="p1", qty=1,
+                               user_id=user_id, status="CHECKOUT")
+
+    async def test_order_and_key_commit_together(self):
+        res, key = f"res_{uuid.uuid4().hex}", str(uuid.uuid4())
+        order, created = await service.checkout(self.user, res, key)
+        self.assertTrue(created)
+        self.assertEqual(order.status, "PENDING_PAYMENT")
+        saga.charge_in_background.assert_called_once()
+        again, created_again = await service.checkout(self.user, res, key)
+        self.assertEqual((again.id, created_again), (order.id, False))
+        other_key, _ = await service.checkout(self.user, res, str(uuid.uuid4()))
+        self.assertEqual(other_key.id, order.id)  # one order per reservation, whatever the key
+        with self.assertRaises(HttpError) as err:
+            await service.checkout(self.user, f"res_{uuid.uuid4().hex}", key)
+        self.assertEqual(err.exception.code, "IDEMPOTENCY_KEY_REUSED")
+
+    async def test_failed_order_insert_leaves_no_key(self):
+        res, key = f"res_{uuid.uuid4().hex}", str(uuid.uuid4())
+        with mock.patch.object(saga, "publish", side_effect=RuntimeError("outbox down")):
+            with self.assertRaises(RuntimeError):
+                await service.checkout(self.user, res, key)
+        order, created = await service.checkout(self.user, res, key)  # the retry is a fresh checkout
+        self.assertTrue(created)
+
+    def _webhook(self, order_id: str, kind: str = "payment.succeeded"):
+        raw = json.dumps({"id": f"evt_{uuid.uuid4().hex}", "type": kind, "order_id": order_id}).encode()
+        return raw, webhook_signer.sign(raw)
+
+    async def test_webhook_retry_is_processed_when_the_move_failed(self):
+        order, _ = await service.checkout(self.user, f"res_{uuid.uuid4().hex}", str(uuid.uuid4()))
+        raw, sig = self._webhook(order.id)
+        with mock.patch.object(saga, "mark_paid", side_effect=RuntimeError("database blip")):
+            with self.assertRaises(RuntimeError):
+                await service.handle_webhook(raw, sig)
+        ack = await service.handle_webhook(raw, sig)  # the provider redelivers the same event
+        self.assertFalse(ack.duplicate)
+        self.assertEqual((await orders.get(db.pool, order.id)).status, "PAID")
+        self.assertTrue((await service.handle_webhook(raw, sig)).duplicate)
+
+    async def test_failed_payment_moves_with_its_record(self):
+        order, _ = await service.checkout(self.user, f"res_{uuid.uuid4().hex}", str(uuid.uuid4()))
+        raw, sig = self._webhook(order.id, "payment.failed")
+        await service.handle_webhook(raw, sig)
+        stored = await orders.get(db.pool, order.id)
+        self.assertEqual((stored.status, stored.failure_reason), ("CANCELLING", "PAYMENT_FAILED"))
+        saga.cancel.assert_called_once()
+
+
+class Recorder(StreamConsumer):
+    """Writes each event id to a table; an event whose payload says so raises."""
+    stream, group, schema = "test-batch", "test-batch", "checkout"
+
+    async def apply(self, conn, event):
+        if event["data"].get("explode"):
+            raise RuntimeError("bad event")
+        await conn.execute("INSERT INTO batch_probe (event_id) VALUES ($1)", event["event_id"])
+        return True
+
+
+class FakeRedis:
+    def __init__(self):
+        self.acked: list[str] = []
+        self.dead: list[dict] = []
+
+    async def xack(self, stream, group, *ids):
+        self.acked.extend(ids)
+
+    async def xadd(self, stream, fields, **kwargs):
+        self.dead.append(fields)
+
+
+@unittest.skipUnless(DSN, "set TEST_DATABASE_URL to run")
+class BatchedConsumer(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        await migrate(DSN)
+        await db.connect(DSN)
+        await db.pool.execute("CREATE TABLE IF NOT EXISTS batch_probe (event_id text)")
+        await db.pool.execute("TRUNCATE batch_probe")
+        await db.pool.execute("DELETE FROM checkout.processed_events WHERE consumer = 'test-batch'")
+        self.redis = FakeRedis()
+        client = mock.patch.object(type(consumer_module.redis), "client", new_callable=mock.PropertyMock,
+                                   return_value=self.redis)
+        client.start()
+        self.addCleanup(client.stop)
+
+    async def asyncTearDown(self):
+        await db.close()
+
+    def entries(self, *payloads):
+        return [(f"{i}-0", {"event": json.dumps(make_event("probe", f"k{i}", p))}) for i, p in enumerate(payloads)]
+
+    async def stored(self):
+        return sorted(r["event_id"] for r in await db.pool.fetch("SELECT event_id FROM batch_probe"))
+
+    async def test_batch_applies_and_acks_everything(self):
+        entries = self.entries({}, {}, {}, {})
+        await Recorder()._process_batch(entries)
+        self.assertEqual(len(await self.stored()), 4)
+        self.assertEqual(sorted(self.redis.acked), sorted(m for m, _ in entries))
+        await Recorder()._process_batch(entries)  # redelivered: repeats are skipped, still acked
+        self.assertEqual(len(await self.stored()), 4)
+
+    async def test_one_bad_event_does_not_hold_back_the_rest(self):
+        entries = self.entries({}, {"explode": True}, {}) + [("9-0", {"event": "not json"})]
+        await Recorder()._process_batch(entries)
+        self.assertEqual(len(await self.stored()), 2)  # the good ones, each once
+        self.assertNotIn("1-0", self.redis.acked)  # the bad one stays pending for a retry
+        self.assertEqual(len(self.redis.dead), 1)  # the unparseable one went to the DLQ once
+        self.assertEqual(sorted(self.redis.acked), ["0-0", "2-0", "9-0"])
+
+
+if __name__ == "__main__":
+    unittest.main()

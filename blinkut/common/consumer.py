@@ -29,7 +29,12 @@ class StreamConsumer(metaclass=Singleton):
 
     At-least-once delivery: a failed event stays pending and is retried; after
     MAX_DELIVERIES attempts it moves to "dlq:<stream>" so one bad event can't
-    block the rest."""
+    block the rest.
+
+    Events are applied in batches: everything one read returns goes into one
+    transaction, so a batch costs one commit instead of one per event. If any event
+    in it fails, the batch rolls back and its events are applied one by one, so the
+    failure stays with the one event that caused it."""
 
     stream: str
     group: str
@@ -100,6 +105,46 @@ class StreamConsumer(metaclass=Singleton):
         finally:
             correlation_id.reset(token)
 
+    async def _process_batch(self, entries: list) -> None:
+        if len(entries) == 1:
+            await self._process(*entries[0])
+            return
+        batch = []
+        for msg_id, fields in entries:
+            try:
+                event = json.loads(fields.get("event", ""))
+                check_version(event)
+            except (ValueError, UnsupportedEventVersion):
+                await self._process(msg_id, fields)  # dead-letters it, as before
+                continue
+            batch.append((msg_id, fields, event))
+        if not batch:
+            return
+        applied = []  # (msg_id, event, changed); changed is None for a repeat
+        try:
+            async with db.transaction() as conn:
+                for msg_id, _, event in batch:
+                    first = await self.first_time(conn, event["event_id"])
+                    applied.append((msg_id, event, await self.apply(conn, event) if first else None))
+        except Exception as err:
+            log.warning("batch failed, applying its events one by one", stream=self.stream, group=self.group,
+                        size=len(batch), error=str(err))
+            for msg_id, fields, _ in batch:
+                await self._process(msg_id, fields)
+            return
+        for _, event, changed in applied:
+            if changed is not None:
+                token = correlation_id.set(event.get("correlation_id") or event.get("event_id"))
+                try:
+                    await self.after_commit(event, changed)
+                except Exception as err:  # the change is committed; a side effect is best effort
+                    log.warning("after-commit step failed", stream=self.stream, group=self.group,
+                                event_id=event.get("event_id"), error=str(err))
+                finally:
+                    correlation_id.reset(token)
+        await redis.client.xack(self.stream, self.group, *[msg_id for msg_id, _, _ in applied])
+        metrics.consumed.labels(self.stream, self.group, "ok").inc(len(applied))
+
     async def _retry_pending(self) -> None:
         pending = await redis.client.xpending_range(self.stream, self.group, min="-", max="+",
                                                     count=100, idle=settings.retry_idle_ms)
@@ -134,8 +179,7 @@ class StreamConsumer(metaclass=Singleton):
                 try:
                     result = await conn.xreadgroup(self.group, self.name, {self.stream: ">"}, count=100, block=1_000)
                     for _, entries in result or []:
-                        for msg_id, fields in entries:
-                            await self._process(msg_id, fields)
+                        await self._process_batch(entries)
                     if loop.time() - last_retry > settings.retry_idle_ms / 1000:
                         last_retry = loop.time()
                         await self._retry_pending()
