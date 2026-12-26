@@ -2,3 +2,10 @@ apiVersion: 1
 datasources:
   - {name: Prometheus, uid: prom, type: prometheus, access: proxy, url: http://prometheus:9090, isDefault: true}
   - {name: Loki, uid: loki, type: loki, access: proxy, url: http://loki:3100}
+  # CloudFront traffic: every request, including product pages the CDN answers from
+  # its cache, which never reach the server. Credentials come from the AWS SDK chain:
+  # on EC2 the instance role, which may only read CloudWatch metrics.
+  - name: CloudWatch
+    uid: cloudwatch
+    type: cloudwatch
+    jsonData: {authType: default, defaultRegion: us-east-1}

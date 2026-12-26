@@ -177,12 +177,9 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--http", action="store_true", help="serve streamable HTTP instead of stdio")
     parser.add_argument("--port", type=int, default=3005)
-    parser.add_argument("--metrics-port", type=int, default=3008, help="internal port for CDN metrics")
     args = parser.parse_args()
     if args.http:
         import uvicorn
-        from .cdn import cdn_metrics
-        cdn_metrics.start(args.metrics_port)
         uvicorn.run(http_app(), host="0.0.0.0", port=args.port, log_level="warning")
     else:
         mcp.run("stdio")

@@ -29,10 +29,10 @@
   {
    "type": "timeseries",
    "title": "Requests/s (hover for any moment)",
-   "description": "All requests, including product pages CloudFront answers from its cache. From CloudWatch: per minute, about 2 minutes behind. The server line is every request that reached the gateway.",
+   "description": "All requests, including product pages CloudFront answers from its cache, which never reach the server. From CloudWatch: per minute, a few minutes behind. The server line is every request that reached the gateway.",
    "datasource": {
-    "type": "prometheus",
-    "uid": "prom"
+    "type": "datasource",
+    "uid": "-- Mixed --"
    },
    "gridPos": {
     "x": 0,
@@ -43,22 +43,46 @@
    "id": 2,
    "targets": [
     {
-     "expr": "cdn_requests_per_second",
-     "legendFormat": "all (CDN)",
-     "refId": "A",
      "datasource": {
-      "type": "prometheus",
-      "uid": "prom"
-     }
+      "type": "cloudwatch",
+      "uid": "cloudwatch"
+     },
+     "queryMode": "Metrics",
+     "metricQueryType": 0,
+     "metricEditorMode": 0,
+     "region": "us-east-1",
+     "namespace": "AWS/CloudFront",
+     "metricName": "Requests",
+     "dimensions": {
+      "DistributionId": "$distribution",
+      "Region": "Global"
+     },
+     "matchExact": true,
+     "statistic": "Sum",
+     "period": "60",
+     "id": "",
+     "expression": "",
+     "label": "",
+     "hide": true,
+     "refId": "A"
     },
     {
-     "expr": "sum(rate(http_request_duration_seconds_count{service=\"gateway\",route!~\"/metrics|/healthz\"}[1m]))",
-     "legendFormat": "reached the server",
-     "refId": "B",
+     "datasource": {
+      "type": "__expr__",
+      "uid": "__expr__"
+     },
+     "type": "math",
+     "expression": "$A / 60",
+     "refId": "B"
+    },
+    {
      "datasource": {
       "type": "prometheus",
       "uid": "prom"
-     }
+     },
+     "expr": "sum(rate(http_request_duration_seconds_count{service=\"gateway\",route!~\"/metrics|/healthz\"}[1m]))",
+     "legendFormat": "reached the server",
+     "refId": "C"
     }
    ],
    "fieldConfig": {
@@ -70,7 +94,20 @@
       "showPoints": "never"
      }
     },
-    "overrides": []
+    "overrides": [
+     {
+      "matcher": {
+       "id": "byFrameRefID",
+       "options": "B"
+      },
+      "properties": [
+       {
+        "id": "displayName",
+        "value": "all (CDN)"
+       }
+      ]
+     }
+    ]
    },
    "options": {
     "legend": {
@@ -90,10 +127,10 @@
   {
    "type": "stat",
    "title": "Errors: CDN 5xx",
-   "description": "All requests, including product pages CloudFront answers from its cache. From CloudWatch: per minute, about 2 minutes behind.",
+   "description": "All requests, including product pages CloudFront answers from its cache, which never reach the server. From CloudWatch: per minute, a few minutes behind.",
    "datasource": {
-    "type": "prometheus",
-    "uid": "prom"
+    "type": "cloudwatch",
+    "uid": "cloudwatch"
    },
    "gridPos": {
     "x": 6,
@@ -104,18 +141,33 @@
    "id": 3,
    "targets": [
     {
-     "expr": "cdn_error_ratio{class=\"5xx\"}",
-     "legendFormat": "",
-     "refId": "A",
      "datasource": {
-      "type": "prometheus",
-      "uid": "prom"
-     }
+      "type": "cloudwatch",
+      "uid": "cloudwatch"
+     },
+     "queryMode": "Metrics",
+     "metricQueryType": 0,
+     "metricEditorMode": 0,
+     "region": "us-east-1",
+     "namespace": "AWS/CloudFront",
+     "metricName": "5xxErrorRate",
+     "dimensions": {
+      "DistributionId": "$distribution",
+      "Region": "Global"
+     },
+     "matchExact": true,
+     "statistic": "Average",
+     "period": "60",
+     "id": "",
+     "expression": "",
+     "label": "",
+     "hide": false,
+     "refId": "A"
     }
    ],
    "fieldConfig": {
     "defaults": {
-     "unit": "percentunit"
+     "unit": "percent"
     },
     "overrides": []
    },
@@ -146,13 +198,13 @@
    "id": 4,
    "targets": [
     {
-     "expr": "sum(rate(http_request_duration_seconds_count{status=~\"5..\"}[1m])) / clamp_min(sum(rate(http_request_duration_seconds_count[1m])), 1e-9)",
-     "legendFormat": "",
-     "refId": "A",
      "datasource": {
       "type": "prometheus",
       "uid": "prom"
-     }
+     },
+     "expr": "sum(rate(http_request_duration_seconds_count{status=~\"5..\"}[1m])) / clamp_min(sum(rate(http_request_duration_seconds_count[1m])), 1e-9)",
+     "legendFormat": "",
+     "refId": "A"
     }
    ],
    "fieldConfig": {
@@ -188,13 +240,13 @@
    "id": 5,
    "targets": [
     {
-     "expr": "histogram_quantile(0.95, sum by (le) (rate(http_request_duration_seconds_bucket{service=\"gateway\",route!~\"/metrics|/healthz\"}[1m])))",
-     "legendFormat": "",
-     "refId": "A",
      "datasource": {
       "type": "prometheus",
       "uid": "prom"
-     }
+     },
+     "expr": "histogram_quantile(0.95, sum by (le) (rate(http_request_duration_seconds_bucket{service=\"gateway\",route!~\"/metrics|/healthz\"}[1m])))",
+     "legendFormat": "",
+     "refId": "A"
     }
    ],
    "fieldConfig": {
@@ -230,13 +282,13 @@
    "id": 6,
    "targets": [
     {
-     "expr": "sum(rate(gateway_shed_total[1m]))",
-     "legendFormat": "",
-     "refId": "A",
      "datasource": {
       "type": "prometheus",
       "uid": "prom"
-     }
+     },
+     "expr": "sum(rate(gateway_shed_total[1m]))",
+     "legendFormat": "",
+     "refId": "A"
     }
    ],
    "fieldConfig": {
@@ -272,13 +324,13 @@
    "id": 7,
    "targets": [
     {
-     "expr": "sum(increase(checkout_orders_total{status=\"CONFIRMED\"}[1h]))",
-     "legendFormat": "",
-     "refId": "A",
      "datasource": {
       "type": "prometheus",
       "uid": "prom"
-     }
+     },
+     "expr": "sum(increase(checkout_orders_total{status=\"CONFIRMED\"}[1h]))",
+     "legendFormat": "",
+     "refId": "A"
     }
    ],
    "fieldConfig": {
@@ -312,22 +364,22 @@
    "id": 8,
    "targets": [
     {
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prom"
+     },
      "expr": "sum(up{job=\"blinkut\"})",
      "legendFormat": "",
-     "refId": "A",
-     "datasource": {
-      "type": "prometheus",
-      "uid": "prom"
-     }
+     "refId": "A"
     },
     {
-     "expr": "count(up{job=\"blinkut\"})",
-     "legendFormat": "",
-     "refId": "B",
      "datasource": {
       "type": "prometheus",
       "uid": "prom"
-     }
+     },
+     "expr": "count(up{job=\"blinkut\"})",
+     "legendFormat": "",
+     "refId": "B"
     }
    ],
    "fieldConfig": {
@@ -360,10 +412,10 @@
   {
    "type": "timeseries",
    "title": "Requests/s",
-   "description": "All requests, including product pages CloudFront answers from its cache. From CloudWatch: per minute, about 2 minutes behind.",
+   "description": "All requests, including product pages CloudFront answers from its cache, which never reach the server. From CloudWatch: per minute, a few minutes behind.",
    "datasource": {
-    "type": "prometheus",
-    "uid": "prom"
+    "type": "datasource",
+    "uid": "-- Mixed --"
    },
    "gridPos": {
     "x": 0,
@@ -374,22 +426,46 @@
    "id": 10,
    "targets": [
     {
-     "expr": "cdn_requests_per_second",
-     "legendFormat": "all (CDN)",
-     "refId": "A",
      "datasource": {
-      "type": "prometheus",
-      "uid": "prom"
-     }
+      "type": "cloudwatch",
+      "uid": "cloudwatch"
+     },
+     "queryMode": "Metrics",
+     "metricQueryType": 0,
+     "metricEditorMode": 0,
+     "region": "us-east-1",
+     "namespace": "AWS/CloudFront",
+     "metricName": "Requests",
+     "dimensions": {
+      "DistributionId": "$distribution",
+      "Region": "Global"
+     },
+     "matchExact": true,
+     "statistic": "Sum",
+     "period": "60",
+     "id": "",
+     "expression": "",
+     "label": "",
+     "hide": true,
+     "refId": "A"
     },
     {
-     "expr": "sum(rate(http_request_duration_seconds_count{service=\"gateway\",route!~\"/metrics|/healthz\"}[1m]))",
-     "legendFormat": "reached the server",
-     "refId": "B",
+     "datasource": {
+      "type": "__expr__",
+      "uid": "__expr__"
+     },
+     "type": "math",
+     "expression": "$A / 60",
+     "refId": "B"
+    },
+    {
      "datasource": {
       "type": "prometheus",
       "uid": "prom"
-     }
+     },
+     "expr": "sum(rate(http_request_duration_seconds_count{service=\"gateway\",route!~\"/metrics|/healthz\"}[1m]))",
+     "legendFormat": "reached the server",
+     "refId": "C"
     }
    ],
    "fieldConfig": {
@@ -401,7 +477,20 @@
       "showPoints": "never"
      }
     },
-    "overrides": []
+    "overrides": [
+     {
+      "matcher": {
+       "id": "byFrameRefID",
+       "options": "B"
+      },
+      "properties": [
+       {
+        "id": "displayName",
+        "value": "all (CDN)"
+       }
+      ]
+     }
+    ]
    },
    "options": {
     "legend": {
@@ -416,10 +505,10 @@
   {
    "type": "timeseries",
    "title": "CDN error rate",
-   "description": "All requests, including product pages CloudFront answers from its cache. From CloudWatch: per minute, about 2 minutes behind.",
+   "description": "All requests, including product pages CloudFront answers from its cache, which never reach the server. From CloudWatch: per minute, a few minutes behind.",
    "datasource": {
-    "type": "prometheus",
-    "uid": "prom"
+    "type": "cloudwatch",
+    "uid": "cloudwatch"
    },
    "gridPos": {
     "x": 12,
@@ -430,18 +519,57 @@
    "id": 11,
    "targets": [
     {
-     "expr": "cdn_error_ratio",
-     "legendFormat": "{{class}}",
-     "refId": "A",
      "datasource": {
-      "type": "prometheus",
-      "uid": "prom"
-     }
+      "type": "cloudwatch",
+      "uid": "cloudwatch"
+     },
+     "queryMode": "Metrics",
+     "metricQueryType": 0,
+     "metricEditorMode": 0,
+     "region": "us-east-1",
+     "namespace": "AWS/CloudFront",
+     "metricName": "4xxErrorRate",
+     "dimensions": {
+      "DistributionId": "$distribution",
+      "Region": "Global"
+     },
+     "matchExact": true,
+     "statistic": "Average",
+     "period": "60",
+     "id": "",
+     "expression": "",
+     "label": "4xx",
+     "hide": false,
+     "refId": "A"
+    },
+    {
+     "datasource": {
+      "type": "cloudwatch",
+      "uid": "cloudwatch"
+     },
+     "queryMode": "Metrics",
+     "metricQueryType": 0,
+     "metricEditorMode": 0,
+     "region": "us-east-1",
+     "namespace": "AWS/CloudFront",
+     "metricName": "5xxErrorRate",
+     "dimensions": {
+      "DistributionId": "$distribution",
+      "Region": "Global"
+     },
+     "matchExact": true,
+     "statistic": "Average",
+     "period": "60",
+     "id": "",
+     "expression": "",
+     "label": "5xx",
+     "hide": false,
+     "refId": "B"
     }
    ],
    "fieldConfig": {
     "defaults": {
-     "unit": "percentunit",
+     "unit": "percent",
      "custom": {
       "lineWidth": 1,
       "fillOpacity": 8,
@@ -463,10 +591,10 @@
   {
    "type": "timeseries",
    "title": "CDN bandwidth",
-   "description": "All requests, including product pages CloudFront answers from its cache. From CloudWatch: per minute, about 2 minutes behind.",
+   "description": "All requests, including product pages CloudFront answers from its cache, which never reach the server. From CloudWatch: per minute, a few minutes behind.",
    "datasource": {
-    "type": "prometheus",
-    "uid": "prom"
+    "type": "datasource",
+    "uid": "-- Mixed --"
    },
    "gridPos": {
     "x": 18,
@@ -477,13 +605,37 @@
    "id": 12,
    "targets": [
     {
-     "expr": "cdn_bytes_per_second",
-     "legendFormat": "to clients",
-     "refId": "A",
      "datasource": {
-      "type": "prometheus",
-      "uid": "prom"
-     }
+      "type": "cloudwatch",
+      "uid": "cloudwatch"
+     },
+     "queryMode": "Metrics",
+     "metricQueryType": 0,
+     "metricEditorMode": 0,
+     "region": "us-east-1",
+     "namespace": "AWS/CloudFront",
+     "metricName": "BytesDownloaded",
+     "dimensions": {
+      "DistributionId": "$distribution",
+      "Region": "Global"
+     },
+     "matchExact": true,
+     "statistic": "Sum",
+     "period": "60",
+     "id": "",
+     "expression": "",
+     "label": "",
+     "hide": true,
+     "refId": "A"
+    },
+    {
+     "datasource": {
+      "type": "__expr__",
+      "uid": "__expr__"
+     },
+     "type": "math",
+     "expression": "$A / 60",
+     "refId": "B"
     }
    ],
    "fieldConfig": {
@@ -495,7 +647,20 @@
       "showPoints": "never"
      }
     },
-    "overrides": []
+    "overrides": [
+     {
+      "matcher": {
+       "id": "byFrameRefID",
+       "options": "B"
+      },
+      "properties": [
+       {
+        "id": "displayName",
+        "value": "to clients"
+       }
+      ]
+     }
+    ]
    },
    "options": {
     "legend": {
@@ -536,13 +701,13 @@
    "id": 14,
    "targets": [
     {
-     "expr": "sum by (service) (rate(http_request_duration_seconds_count{route!~\"/metrics|/healthz\"}[1m]))",
-     "legendFormat": "{{service}}",
-     "refId": "A",
      "datasource": {
       "type": "prometheus",
       "uid": "prom"
-     }
+     },
+     "expr": "sum by (service) (rate(http_request_duration_seconds_count{route!~\"/metrics|/healthz\"}[1m]))",
+     "legendFormat": "{{service}}",
+     "refId": "A"
     }
    ],
    "fieldConfig": {
@@ -583,13 +748,13 @@
    "id": 15,
    "targets": [
     {
-     "expr": "sum by (service) (rate(http_request_duration_seconds_count{status=~\"5..\"}[1m])) / sum by (service) (rate(http_request_duration_seconds_count[1m]))",
-     "legendFormat": "{{service}}",
-     "refId": "A",
      "datasource": {
       "type": "prometheus",
       "uid": "prom"
-     }
+     },
+     "expr": "sum by (service) (rate(http_request_duration_seconds_count{status=~\"5..\"}[1m])) / sum by (service) (rate(http_request_duration_seconds_count[1m]))",
+     "legendFormat": "{{service}}",
+     "refId": "A"
     }
    ],
    "fieldConfig": {
@@ -630,13 +795,13 @@
    "id": 16,
    "targets": [
     {
-     "expr": "histogram_quantile(0.95, sum by (service, le) (rate(http_request_duration_seconds_bucket{route!~\"/metrics|/healthz\"}[1m])))",
-     "legendFormat": "{{service}}",
-     "refId": "A",
      "datasource": {
       "type": "prometheus",
       "uid": "prom"
-     }
+     },
+     "expr": "histogram_quantile(0.95, sum by (service, le) (rate(http_request_duration_seconds_bucket{route!~\"/metrics|/healthz\"}[1m])))",
+     "legendFormat": "{{service}}",
+     "refId": "A"
     }
    ],
    "fieldConfig": {
@@ -677,13 +842,13 @@
    "id": 17,
    "targets": [
     {
-     "expr": "sum by (service, route, status) (rate(http_request_duration_seconds_count{status=~\"[45]..\"}[1m]))",
-     "legendFormat": "{{service}} {{route}} {{status}}",
-     "refId": "A",
      "datasource": {
       "type": "prometheus",
       "uid": "prom"
-     }
+     },
+     "expr": "sum by (service, route, status) (rate(http_request_duration_seconds_count{status=~\"[45]..\"}[1m]))",
+     "legendFormat": "{{service}} {{route}} {{status}}",
+     "refId": "A"
     }
    ],
    "fieldConfig": {
@@ -736,13 +901,13 @@
    "id": 19,
    "targets": [
     {
-     "expr": "sum by (result) (rate(inventory_reservations_total[1m]))",
-     "legendFormat": "{{result}}",
-     "refId": "A",
      "datasource": {
       "type": "prometheus",
       "uid": "prom"
-     }
+     },
+     "expr": "sum by (result) (rate(inventory_reservations_total[1m]))",
+     "legendFormat": "{{result}}",
+     "refId": "A"
     }
    ],
    "fieldConfig": {
@@ -783,13 +948,13 @@
    "id": 20,
    "targets": [
     {
-     "expr": "sum by (status) (rate(checkout_orders_total[1m]))",
-     "legendFormat": "{{status}}",
-     "refId": "A",
      "datasource": {
       "type": "prometheus",
       "uid": "prom"
-     }
+     },
+     "expr": "sum by (status) (rate(checkout_orders_total[1m]))",
+     "legendFormat": "{{status}}",
+     "refId": "A"
     }
    ],
    "fieldConfig": {
@@ -830,13 +995,13 @@
    "id": 21,
    "targets": [
     {
-     "expr": "sum by (reason) (rate(checkout_orders_total{status=\"CANCELLED\"}[5m]))",
-     "legendFormat": "{{reason}}",
-     "refId": "A",
      "datasource": {
       "type": "prometheus",
       "uid": "prom"
-     }
+     },
+     "expr": "sum by (reason) (rate(checkout_orders_total{status=\"CANCELLED\"}[5m]))",
+     "legendFormat": "{{reason}}",
+     "refId": "A"
     }
    ],
    "fieldConfig": {
@@ -877,22 +1042,22 @@
    "id": 22,
    "targets": [
     {
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prom"
+     },
      "expr": "sum by (reason) (rate(gateway_shed_total[1m]))",
      "legendFormat": "{{reason}}",
-     "refId": "A",
-     "datasource": {
-      "type": "prometheus",
-      "uid": "prom"
-     }
+     "refId": "A"
     },
     {
-     "expr": "sum(rate(gateway_sold_out_answers_total[1m]))",
-     "legendFormat": "sold out (answered by gateway)",
-     "refId": "B",
      "datasource": {
       "type": "prometheus",
       "uid": "prom"
-     }
+     },
+     "expr": "sum(rate(gateway_sold_out_answers_total[1m]))",
+     "legendFormat": "sold out (answered by gateway)",
+     "refId": "B"
     }
    ],
    "fieldConfig": {
@@ -933,13 +1098,13 @@
    "id": 23,
    "targets": [
     {
-     "expr": "sum by (layer) (rate(catalog_page_cache_total{result=~\"HIT|STALE\"}[1m])) / sum by (layer) (rate(catalog_page_cache_total[1m]))",
-     "legendFormat": "{{layer}}",
-     "refId": "A",
      "datasource": {
       "type": "prometheus",
       "uid": "prom"
-     }
+     },
+     "expr": "sum by (layer) (rate(catalog_page_cache_total{result=~\"HIT|STALE\"}[1m])) / sum by (layer) (rate(catalog_page_cache_total[1m]))",
+     "legendFormat": "{{layer}}",
+     "refId": "A"
     }
    ],
    "fieldConfig": {
@@ -980,13 +1145,13 @@
    "id": 24,
    "targets": [
     {
-     "expr": "up{job=\"blinkut\"}",
-     "legendFormat": "{{service}}",
-     "refId": "A",
      "datasource": {
       "type": "prometheus",
       "uid": "prom"
-     }
+     },
+     "expr": "up{job=\"blinkut\"}",
+     "legendFormat": "{{service}}",
+     "refId": "A"
     }
    ],
    "fieldConfig": {
@@ -1038,13 +1203,13 @@
    "id": 26,
    "targets": [
     {
-     "expr": "sum by (service, target, outcome) (rate(upstream_request_duration_seconds_count{outcome!=\"ok\"}[1m]))",
-     "legendFormat": "{{service}} → {{target}}: {{outcome}}",
-     "refId": "A",
      "datasource": {
       "type": "prometheus",
       "uid": "prom"
-     }
+     },
+     "expr": "sum by (service, target, outcome) (rate(upstream_request_duration_seconds_count{outcome!=\"ok\"}[1m]))",
+     "legendFormat": "{{service}} → {{target}}: {{outcome}}",
+     "refId": "A"
     }
    ],
    "fieldConfig": {
@@ -1085,13 +1250,13 @@
    "id": 27,
    "targets": [
     {
-     "expr": "histogram_quantile(0.95, sum by (target, le) (rate(upstream_request_duration_seconds_bucket[1m])))",
-     "legendFormat": "{{target}}",
-     "refId": "A",
      "datasource": {
       "type": "prometheus",
       "uid": "prom"
-     }
+     },
+     "expr": "histogram_quantile(0.95, sum by (target, le) (rate(upstream_request_duration_seconds_bucket[1m])))",
+     "legendFormat": "{{target}}",
+     "refId": "A"
     }
    ],
    "fieldConfig": {
@@ -1144,13 +1309,13 @@
    "id": 29,
    "targets": [
     {
-     "expr": "sum by (schema) (rate(outbox_published_total[1m]))",
-     "legendFormat": "{{schema}}",
-     "refId": "A",
      "datasource": {
       "type": "prometheus",
       "uid": "prom"
-     }
+     },
+     "expr": "sum by (schema) (rate(outbox_published_total[1m]))",
+     "legendFormat": "{{schema}}",
+     "refId": "A"
     }
    ],
    "fieldConfig": {
@@ -1191,13 +1356,13 @@
    "id": 30,
    "targets": [
     {
-     "expr": "sum by (group, result) (rate(events_consumed_total[1m]))",
-     "legendFormat": "{{group}}: {{result}}",
-     "refId": "A",
      "datasource": {
       "type": "prometheus",
       "uid": "prom"
-     }
+     },
+     "expr": "sum by (group, result) (rate(events_consumed_total[1m]))",
+     "legendFormat": "{{group}}: {{result}}",
+     "refId": "A"
     }
    ],
    "fieldConfig": {
@@ -1250,13 +1415,13 @@
    "id": 32,
    "targets": [
     {
-     "expr": "sum by (service, level) (count_over_time({level=~\"error|warning\"}[1m]))",
-     "legendFormat": "{{service}} {{level}}",
-     "refId": "A",
      "datasource": {
       "type": "loki",
       "uid": "loki"
-     }
+     },
+     "expr": "sum by (service, level) (count_over_time({level=~\"error|warning\"}[1m]))",
+     "legendFormat": "{{service}} {{level}}",
+     "refId": "A"
     }
    ],
    "fieldConfig": {
@@ -1296,12 +1461,12 @@
    "id": 33,
    "targets": [
     {
-     "expr": "{level=~\"error|warning\"}",
-     "refId": "A",
      "datasource": {
       "type": "loki",
       "uid": "loki"
-     }
+     },
+     "expr": "{level=~\"error|warning\"}",
+     "refId": "A"
     }
    ],
    "fieldConfig": {
@@ -1317,7 +1482,19 @@
   }
  ],
  "templating": {
-  "list": []
+  "list": [
+   {
+    "name": "distribution",
+    "label": "CloudFront distribution",
+    "type": "textbox",
+    "query": "E10MT3U0LFLSKJ",
+    "current": {
+     "text": "E10MT3U0LFLSKJ",
+     "value": "E10MT3U0LFLSKJ"
+    },
+    "hide": 0
+   }
+  ]
  },
  "annotations": {
   "list": []

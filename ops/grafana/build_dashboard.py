@@ -4,10 +4,16 @@
 """
 
 import json
+import os
 from pathlib import Path
 
 PROM = {"type": "prometheus", "uid": "prom"}
 LOKI = {"type": "loki", "uid": "loki"}
+CLOUDWATCH = {"type": "cloudwatch", "uid": "cloudwatch"}
+EXPR = {"type": "__expr__", "uid": "__expr__"}  # Grafana server-side expressions
+MIXED = {"type": "datasource", "uid": "-- Mixed --"}  # each query names its own source
+# The CloudFront distribution in front of the app (editable on the dashboard).
+DISTRIBUTION = os.environ.get("CDN_DISTRIBUTION_ID", "E10MT3U0LFLSKJ")
 
 _panels: list[dict] = []
 _y = 0
@@ -22,13 +28,16 @@ def row(title: str) -> None:
 
 def panel(kind: str, title: str, targets: list[dict], *, w: int = 8, h: int = 8, x: int = 0,
           unit: str | None = None, description: str = "", newline: bool = False, options: dict | None = None,
-          ds: dict = PROM) -> None:
+          ds: dict = PROM, names: dict[str, str] | None = None) -> None:
+    """names: display name per query refId, for lines computed by an expression."""
     global _y
     p = {
         "type": kind, "title": title, "description": description, "datasource": ds,
         "gridPos": {"x": x, "y": _y, "w": w, "h": h}, "id": len(_panels) + 1,
-        "targets": [{**t, "refId": chr(65 + i), "datasource": ds} for i, t in enumerate(targets)],
-        "fieldConfig": {"defaults": {"unit": unit} if unit else {}, "overrides": []},
+        "targets": [{"datasource": ds, **t, "refId": chr(65 + i)} for i, t in enumerate(targets)],
+        "fieldConfig": {"defaults": {"unit": unit} if unit else {}, "overrides": [
+            {"matcher": {"id": "byFrameRefID", "options": ref}, "properties": [{"id": "displayName", "value": name}]}
+            for ref, name in (names or {}).items()]},
         "options": options or {},
     }
     if kind == "timeseries":
@@ -41,24 +50,39 @@ def panel(kind: str, title: str, targets: list[dict], *, w: int = 8, h: int = 8,
 
 
 def prom(expr: str, legend: str = "") -> dict:
-    return {"expr": expr, "legendFormat": legend}
+    return {"datasource": PROM, "expr": expr, "legendFormat": legend}
+
+
+def cloudfront(metric: str, stat: str, label: str = "", hide: bool = False) -> dict:
+    """A CloudFront metric for the dashboard's distribution, per minute."""
+    return {"datasource": CLOUDWATCH, "queryMode": "Metrics", "metricQueryType": 0, "metricEditorMode": 0,
+            "region": "us-east-1", "namespace": "AWS/CloudFront", "metricName": metric,
+            "dimensions": {"DistributionId": "$distribution", "Region": "Global"}, "matchExact": True,
+            "statistic": stat, "period": "60", "id": "", "expression": "", "label": label, "hide": hide}
+
+
+def per_second(ref: str) -> dict:
+    """A per-minute CloudWatch sum as a rate."""
+    return {"datasource": EXPR, "type": "math", "expression": f"${ref} / 60"}
+
+
+SERVER_RPS = 'sum(rate(http_request_duration_seconds_count{service="gateway",route!~"/metrics|/healthz"}[1m]))'
 
 
 def build() -> dict:
     row("Overview")
     stat = {"reduceOptions": {"calcs": ["lastNotNull"]}, "colorMode": "value", "graphMode": "area"}
-    cdn_note = "All requests, including product pages CloudFront answers from its cache. From CloudWatch: per minute, about 2 minutes behind."
+    cdn_note = ("All requests, including product pages CloudFront answers from its cache, which never reach "
+                "the server. From CloudWatch: per minute, a few minutes behind.")
     # A graph, not a stat: hover anywhere on it to read requests/s at that moment.
-    panel("timeseries", "Requests/s (hover for any moment)", [
-        prom("cdn_requests_per_second", "all (CDN)"),
-        prom('sum(rate(http_request_duration_seconds_count{service="gateway",route!~"/metrics|/healthz"}[1m]))',
-             "reached the server")],
-        w=6, h=5, x=0, unit="reqps",
-        options={"legend": {"displayMode": "list", "placement": "bottom", "calcs": ["lastNotNull", "max"]},
-                 "tooltip": {"mode": "multi", "sort": "desc"}},
-        description=cdn_note + " The server line is every request that reached the gateway.")
-    panel("stat", "Errors: CDN 5xx", [prom('cdn_error_ratio{class="5xx"}')],
-          w=3, h=5, x=6, unit="percentunit", options=stat, description=cdn_note)
+    panel("timeseries", "Requests/s (hover for any moment)",
+          [cloudfront("Requests", "Sum", hide=True), per_second("A"), prom(SERVER_RPS, "reached the server")],
+          w=6, h=5, x=0, unit="reqps", ds=MIXED, names={"B": "all (CDN)"},
+          options={"legend": {"displayMode": "list", "placement": "bottom", "calcs": ["lastNotNull", "max"]},
+                   "tooltip": {"mode": "multi", "sort": "desc"}},
+          description=cdn_note + " The server line is every request that reached the gateway.")
+    panel("stat", "Errors: CDN 5xx", [cloudfront("5xxErrorRate", "Average")],
+          w=3, h=5, x=6, unit="percent", options=stat, ds=CLOUDWATCH, description=cdn_note)
     panel("stat", "Errors: server 5xx", [prom(
         'sum(rate(http_request_duration_seconds_count{status=~"5.."}[1m])) / clamp_min(sum(rate(http_request_duration_seconds_count[1m])), 1e-9)')],
         w=3, h=5, x=9, unit="percentunit", options=stat)
@@ -72,14 +96,14 @@ def build() -> dict:
           w=3, h=5, x=21, options={**stat, "textMode": "value_and_name"})
 
     row("Traffic: everything vs what reached the server")
-    panel("timeseries", "Requests/s", [
-        prom("cdn_requests_per_second", "all (CDN)"),
-        prom('sum(rate(http_request_duration_seconds_count{service="gateway",route!~"/metrics|/healthz"}[1m]))', "reached the server")],
-        w=12, unit="reqps", description=cdn_note)
-    panel("timeseries", "CDN error rate", [prom("cdn_error_ratio", "{{class}}")], w=6, x=12, unit="percentunit",
-          description=cdn_note)
-    panel("timeseries", "CDN bandwidth", [prom("cdn_bytes_per_second", "to clients")], w=6, x=18, unit="Bps",
-          description=cdn_note)
+    panel("timeseries", "Requests/s",
+          [cloudfront("Requests", "Sum", hide=True), per_second("A"), prom(SERVER_RPS, "reached the server")],
+          w=12, unit="reqps", ds=MIXED, names={"B": "all (CDN)"}, description=cdn_note)
+    panel("timeseries", "CDN error rate", [cloudfront("4xxErrorRate", "Average", "4xx"),
+                                           cloudfront("5xxErrorRate", "Average", "5xx")],
+          w=6, x=12, unit="percent", ds=CLOUDWATCH, description=cdn_note)
+    panel("timeseries", "CDN bandwidth", [cloudfront("BytesDownloaded", "Sum", hide=True), per_second("A")],
+          w=6, x=18, unit="Bps", ds=MIXED, names={"B": "to clients"}, description=cdn_note)
 
     row("RED by service")
     panel("timeseries", "Rate", [prom(f'sum by (service) (rate(http_request_duration_seconds_count{{route!~"/metrics|/healthz"}}[1m]))', "{{service}}")],
@@ -137,7 +161,9 @@ def build() -> dict:
         "schemaVersion": 39, "version": 1,
         "graphTooltip": 2,  # shared tooltip: hovering one graph shows that moment on all of them
         "refresh": "10s", "time": {"from": "now-30m", "to": "now"},
-        "panels": _panels, "templating": {"list": []}, "annotations": {"list": []},
+        "panels": _panels, "templating": {"list": [
+            {"name": "distribution", "label": "CloudFront distribution", "type": "textbox",
+             "query": DISTRIBUTION, "current": {"text": DISTRIBUTION, "value": DISTRIBUTION}, "hide": 0}]}, "annotations": {"list": []},
     }
 
 
