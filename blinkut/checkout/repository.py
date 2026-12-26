@@ -12,6 +12,14 @@ def _order(row) -> Order | None:
     return Order(**row) if row else None
 
 
+# An order event's data, built in SQL from the moved row `o` (the same fields as
+# CheckoutSaga.order_event), so a state change and its event go in one statement.
+ORDER_EVENT_DATA = """jsonb_build_object(
+    'order_id', o.id, 'user_id', o.user_id, 'reservation_id', o.reservation_id,
+    'store_id', o.store_id, 'product_id', o.product_id, 'qty', o.qty,
+    'amount_paise', o.amount_paise, 'status', o.status, 'failure_reason', o.failure_reason)"""
+
+
 class OrderRepository(metaclass=Singleton):
     async def prior(self, conn, user_id: str, key: str, reservation_id: str):
         """Both checks a checkout starts with, in one round trip: has this idempotency key
@@ -68,6 +76,38 @@ class OrderRepository(metaclass=Singleton):
                       updated_at = now()
                 WHERE id = $1 AND status = $2 RETURNING *""",
             order_id, from_status, to_status, failure_reason, payment_id, refund_pending,
+        ))
+
+    async def move(self, conn, order_id: str, from_status: str, to_status: str, *,
+                   envelope: dict | None = None, stream: str | None = None,
+                   failure_reason: str | None = None, payment_id: str | None = None,
+                   refund_pending: bool = False, payment_event: tuple[str, str, dict] | None = None) -> Order | None:
+        """Moves the order only if it is still in `from_status`, and in the same statement
+        (one round trip, one transaction) writes its event to the outbox (`envelope`: the
+        event without its data, which is built from the moved row) and records the payment
+        event (event id, type, payload) that caused it. Nothing is written if it didn't move."""
+        return _order(await conn.fetchrow(
+            f"""WITH o AS (
+                  UPDATE checkout.orders
+                     SET status = $3,
+                         failure_reason = COALESCE($4, failure_reason),
+                         payment_id = COALESCE(payment_id, $5),
+                         refund_status = CASE WHEN $6 THEN 'PENDING' ELSE refund_status END,
+                         updated_at = now()
+                   WHERE id = $1 AND status = $2 RETURNING *
+                ), e AS (
+                  INSERT INTO checkout.outbox (event_id, stream, type, key, payload)
+                  SELECT $7::uuid, $8, $9, o.id, $10::jsonb || jsonb_build_object('data', {ORDER_EVENT_DATA})
+                    FROM o WHERE $7::uuid IS NOT NULL
+                ), p AS (
+                  INSERT INTO checkout.payment_events (event_id, order_id, type, payload)
+                  SELECT $11, o.id, $12, $13::jsonb FROM o WHERE $11::text IS NOT NULL
+                  ON CONFLICT DO NOTHING
+                )
+                SELECT * FROM o""",
+            order_id, from_status, to_status, failure_reason, payment_id, refund_pending,
+            envelope["event_id"] if envelope else None, stream, envelope["type"] if envelope else None, envelope,
+            *(payment_event or (None, None, None)),
         ))
 
     async def flag_refund(self, conn, order_id: str, payment_id: str | None) -> bool:

@@ -49,6 +49,20 @@ class StreamConsumer(metaclass=Singleton):
     async def after_commit(self, event: dict, changed: bool) -> None:
         """Override for side effects outside the database."""
 
+    async def after_batch(self, changed: list[dict]) -> None:
+        """Side effects for a committed batch: the events that changed something, in the
+        order applied. By default after_commit for each; override to do work once per batch
+        (the catalog bumps each store's page version once, not once per event)."""
+        for event in changed:
+            token = correlation_id.set(event.get("correlation_id") or event.get("event_id"))
+            try:
+                await self.after_commit(event, True)
+            except Exception as err:  # the change is committed; a side effect is best effort
+                log.warning("after-commit step failed", stream=self.stream, group=self.group,
+                            event_id=event.get("event_id"), error=str(err))
+            finally:
+                correlation_id.reset(token)
+
     async def handle(self, event: dict, *, dedupe: bool = True, side_effects: bool = True) -> bool | None:
         """Applies one event. Returns None if it was already processed (and skipped),
         otherwise whether it changed anything."""
@@ -136,16 +150,7 @@ class StreamConsumer(metaclass=Singleton):
             for msg_id, fields, _ in batch:
                 await self._process(msg_id, fields)
             return
-        for _, event, changed in applied:
-            if changed is not None:
-                token = correlation_id.set(event.get("correlation_id") or event.get("event_id"))
-                try:
-                    await self.after_commit(event, changed)
-                except Exception as err:  # the change is committed; a side effect is best effort
-                    log.warning("after-commit step failed", stream=self.stream, group=self.group,
-                                event_id=event.get("event_id"), error=str(err))
-                finally:
-                    correlation_id.reset(token)
+        await self.after_batch([event for _, event, changed in applied if changed])
         await redis.client.xack(self.stream, self.group, *[msg_id for msg_id, _, _ in applied])
         metrics.consumed.labels(self.stream, self.group, "ok").inc(len(applied))
 

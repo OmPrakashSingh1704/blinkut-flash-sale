@@ -31,7 +31,7 @@ class NotificationService(metaclass=Singleton):
 
     async def send(self, note: Notification) -> None:
         # A real deployment would call an SMS or push provider here.
-        log.info("notification sent", user_id=note.user_id, order_id=note.order_id, text=note.text)
+        log.step("notification sent", user_id=note.user_id, order_id=note.order_id, text=note.text)
 
 
 notification_service = NotificationService()

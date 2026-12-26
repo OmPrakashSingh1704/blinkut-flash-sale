@@ -2,6 +2,7 @@
 
 from datetime import datetime
 
+import orjson
 from pydantic import BaseModel, Field
 
 
@@ -48,6 +49,18 @@ class OrderView(BaseModel):
     @classmethod
     def of(cls, order: Order) -> "OrderView":
         return cls(**order.model_dump(), amount=order.amount)
+
+    @staticmethod
+    def json(order: Order) -> bytes:
+        """The same JSON as OrderView.of(order).model_dump_json(), built straight from the
+        order (one step, not order -> dict -> OrderView -> dict -> JSON): every checkout
+        returns one of these."""
+        return orjson.dumps({
+            "id": order.id, "status": order.status, "reservation_id": order.reservation_id,
+            "store_id": order.store_id, "product_id": order.product_id, "qty": order.qty,
+            "amount": order.amount, "amount_paise": order.amount_paise, "payment_id": order.payment_id,
+            "failure_reason": order.failure_reason, "created_at": order.created_at, "updated_at": order.updated_at,
+        }, option=orjson.OPT_UTC_Z)
 
 
 class HeldReservation(BaseModel):

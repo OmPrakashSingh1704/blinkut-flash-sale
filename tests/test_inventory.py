@@ -42,6 +42,40 @@ class ZeroOversell(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(all(r == "SOLD_OUT" for r in results if isinstance(r, str)))
         self.assertEqual(await service.available(self.store, self.product), 0)
 
+    async def event(self, type_: str, reservation_id: str) -> dict:
+        return await db.pool.fetchval(
+            "SELECT payload FROM inventory.outbox WHERE type = $1 AND payload->'data'->>'reservation_id' = $2",
+            type_, reservation_id)
+
+    async def test_reserve_and_confirm_write_their_events(self):
+        # Both build their event's data in SQL now: it must carry what consumers read.
+        await service.seed(self.store, self.product, 5)
+        held = await service.reserve(self.request("buyer", qty=2))
+        event = await self.event("inventory.reserved", held.reservation_id)
+        self.assertEqual(event["key"], f"{self.store}:{self.product}")
+        self.assertEqual(event["data"], {"store_id": self.store, "product_id": self.product, "available": 3,
+                                         "total": 5, "stock_version": 2, "reservation_id": held.reservation_id,
+                                         "qty": 2})
+        confirmed = await service.confirm(held.reservation_id)
+        self.assertEqual(confirmed.status, "CONFIRMED")
+        event = await self.event("inventory.confirmed", held.reservation_id)
+        self.assertEqual(event["key"], f"{self.store}:{self.product}")
+        self.assertEqual(event["data"], {"reservation_id": held.reservation_id, "store_id": self.store,
+                                         "product_id": self.product, "qty": 2})
+        again = await service.confirm(held.reservation_id)  # a repeat: same answer, no second event
+        self.assertEqual(again.status, "CONFIRMED")
+        self.assertEqual(await db.pool.fetchval(
+            "SELECT count(*) FROM inventory.outbox WHERE type = 'inventory.confirmed' "
+            "AND payload->'data'->>'reservation_id' = $1", held.reservation_id), 1)
+
+    async def test_sold_out_writes_nothing(self):
+        await service.seed(self.store, self.product, 1)
+        await service.reserve(self.request("first"))
+        self.assertEqual(await self.attempt("second"), "SOLD_OUT")
+        self.assertEqual(await db.pool.fetchval(
+            "SELECT count(*) FROM inventory.reservations WHERE store_id = $1 AND product_id = $2",
+            self.store, self.product), 1)
+
     async def test_mixed_quantities_never_oversell(self):
         await service.seed(self.store, self.product, 37)
         results = await asyncio.gather(*(self.attempt(f"u{i}", qty=1 + i % 4) for i in range(300)))

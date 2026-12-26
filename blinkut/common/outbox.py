@@ -3,7 +3,6 @@ change, and a relay publishes it to Redis Streams afterwards: no dual writes.
 Delivery is at least once, so every consumer is idempotent."""
 
 import asyncio
-import json
 
 import asyncpg
 
@@ -25,7 +24,8 @@ class Outbox(metaclass=Singleton):
     async def relay_once(self, schema: str) -> int:
         async with db.transaction() as conn:
             rows = await conn.fetch(
-                f"""SELECT id, stream, payload FROM {schema}.outbox
+                # payload::text: Postgres's own JSON text, sent as is (no decode and re-encode here)
+                f"""SELECT id, stream, payload::text AS payload FROM {schema}.outbox
                      WHERE published_at IS NULL ORDER BY id LIMIT $1 FOR UPDATE SKIP LOCKED""",
                 settings.outbox_batch,
             )
@@ -33,7 +33,7 @@ class Outbox(metaclass=Singleton):
                 return 0
             pipe = redis.client.pipeline(transaction=False)
             for r in rows:
-                pipe.xadd(r["stream"], {"event": json.dumps(r["payload"])},
+                pipe.xadd(r["stream"], {"event": r["payload"]},
                           maxlen=settings.stream_maxlen, approximate=True)
             await pipe.execute()
             await conn.execute(f"UPDATE {schema}.outbox SET published_at = now() WHERE id = ANY($1::bigint[])",

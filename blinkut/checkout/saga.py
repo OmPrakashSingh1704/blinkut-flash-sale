@@ -42,6 +42,21 @@ class CheckoutSaga(metaclass=Singleton):
         })
 
     @staticmethod
+    def envelope(type_: str, order_id: str) -> dict:
+        """An order event without its data, which OrderRepository.move builds from the row."""
+        event = make_event(type_, order_id, {})
+        del event["data"]
+        return event
+
+    async def move(self, order_id: str, from_status: str, to_status: str, event_type: str, **changes) -> Order | None:
+        """One statement: the order's move and its event. None if it wasn't in `from_status`."""
+        order = await orders.move(db.pool, order_id, from_status, to_status,
+                                  envelope=self.envelope(event_type, order_id), stream=CHECKOUT_STREAM, **changes)
+        if order:
+            self.count(order)
+        return order
+
+    @staticmethod
     def count(order: Order) -> None:
         metrics.orders.labels(order.status, order.failure_reason or "").inc()
 
@@ -104,18 +119,13 @@ class CheckoutSaga(metaclass=Singleton):
         r = await inventory_client.confirm(order.reservation_id)
         if r.status_code >= 500:
             r.raise_for_status()  # leave it PAID; the sweeper retries
-        async with db.transaction() as conn:
-            if r.status_code == 200:
-                done = await orders.transition(conn, order_id, "PAID", "CONFIRMED")
-                if done:
-                    await self.publish(conn, "order.confirmed", done)
-                    log.step("order confirmed", order_id=order_id)
-            elif r.status_code == 409:
-                # The hold was released before payment landed: cancel and refund.
-                done = await orders.transition(conn, order_id, "PAID", "CANCELLED",
-                                               failure_reason="RESERVATION_RELEASED", refund_pending=True)
-                if done:
-                    await self.publish(conn, "order.cancelled", done)
+        if r.status_code == 200:
+            if await self.move(order_id, "PAID", "CONFIRMED", "order.confirmed"):
+                log.step("order confirmed", order_id=order_id)
+        elif r.status_code == 409:
+            # The hold was released before payment landed: cancel and refund.
+            await self.move(order_id, "PAID", "CANCELLED", "order.cancelled",
+                            failure_reason="RESERVATION_RELEASED", refund_pending=True)
 
     async def fail(self, order_id: str, reason: str) -> None:
         order = await self.mark_failed(db.pool, order_id, reason)
@@ -130,11 +140,9 @@ class CheckoutSaga(metaclass=Singleton):
             if r.status_code == 409:
                 log.error("cannot release a confirmed reservation", order_id=order_id)
             r.raise_for_status()
-        async with db.transaction() as conn:
-            done = await orders.transition(conn, order_id, "CANCELLING", "CANCELLED")
-            if done:
-                await self.publish(conn, "order.cancelled", done)
-                log.info("order cancelled", order_id=order_id, reason=done.failure_reason)
+        done = await self.move(order_id, "CANCELLING", "CANCELLED", "order.cancelled")
+        if done:
+            log.info("order cancelled", order_id=order_id, reason=done.failure_reason)
 
     async def refund(self, order: Order) -> None:
         await payment_client.refund(order.id, order.payment_id)

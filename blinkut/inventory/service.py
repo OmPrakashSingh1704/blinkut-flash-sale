@@ -9,12 +9,12 @@ from ..common.config import settings
 from ..common.db import db
 from ..common.events import INVENTORY_STREAM, make_event
 from ..common.http import HttpError
+from ..common.ids import new_id
 from ..common.log import log
 from ..common.metrics import metrics
 from ..common.outbox import outbox
 from ..common.redisx import redis
 from ..common.singleton import Singleton
-from ..common.ids import new_id
 from ..common.sold_out import sold_out_flag
 from .repository import inventory_repository as repo
 from .schemas import ReserveRequest, ReserveResponse, Reservation, StockLevel
@@ -38,26 +38,31 @@ class InventoryService(metaclass=Singleton):
 
     # ---- operations ---------------------------------------------------------
 
+    @staticmethod
+    def envelope(type_: str, key: str = "") -> dict:
+        """An event without its data, for the single-statement writes that build the data in SQL."""
+        event = make_event(type_, key, {})
+        del event["data"]
+        return event
+
     async def reserve(self, req: ReserveRequest, ttl_seconds: float | None = None) -> ReserveResponse:
-        if await sold_out_flag.is_set(req.store_id, req.product_id):
-            metrics.reservations.labels("sold_out_cached").inc()
-            raise HttpError(409, "SOLD_OUT")
+        # The gateway has just checked the sold-out flag (in the same Redis call as its rate
+        # limits), so it isn't checked again here; the conditional UPDATE decides anyway.
         ttl = settings.reservation_ttl_seconds if ttl_seconds is None else ttl_seconds
-        async with db.transaction() as conn:
-            stock = await repo.take_stock(conn, req.store_id, req.product_id, req.qty)
-            if stock is None:
-                if not await repo.item_exists(conn, req.store_id, req.product_id):
-                    raise HttpError(404, "PRODUCT_NOT_FOUND")
-                metrics.reservations.labels("sold_out").inc()
-                await sold_out_flag.set(req.store_id, req.product_id)
-                raise HttpError(409, "SOLD_OUT")
-            reservation = await repo.create_reservation(conn, new_id("res_"), req.store_id,
-                                                        req.product_id, req.user_id, req.qty, ttl)
-            await self._publish_stock(conn, "inventory.reserved", stock, reservation_id=reservation.id, qty=req.qty)
+        key = self.item_key(req.store_id, req.product_id)
+        done = await repo.reserve(db.pool, new_id("res_"), req.store_id, req.product_id, req.user_id, req.qty,
+                                  ttl, self.envelope("inventory.reserved", key), INVENTORY_STREAM)
+        if done is None:
+            if not await repo.item_exists(db.pool, req.store_id, req.product_id):
+                raise HttpError(404, "PRODUCT_NOT_FOUND")
+            metrics.reservations.labels("sold_out").inc()
+            await sold_out_flag.set(req.store_id, req.product_id)
+            raise HttpError(409, "SOLD_OUT")
+        stock, reservation_id, expires_at = done
         metrics.reservations.labels("ok").inc()
-        log.step("reserved", reservation_id=reservation.id, store_id=req.store_id, product_id=req.product_id,
+        log.step("reserved", reservation_id=reservation_id, store_id=req.store_id, product_id=req.product_id,
                  qty=req.qty, available=stock.available)
-        return ReserveResponse(reservation_id=reservation.id, expires_at=reservation.expires_at, qty=req.qty)
+        return ReserveResponse(reservation_id=reservation_id, expires_at=expires_at, qty=req.qty)
 
     async def get(self, reservation_id: str) -> Reservation:
         reservation = await repo.get(db.pool, reservation_id)
@@ -79,19 +84,14 @@ class InventoryService(metaclass=Singleton):
 
     async def confirm(self, reservation_id: str) -> Reservation:
         """Payment succeeded, so the units are sold. Idempotent; refused if the hold was released."""
-        async with db.transaction() as conn:
-            r = await repo.mark_open_as(conn, reservation_id, "CONFIRMED")
-            if r is None:
-                current = await repo.get(conn, reservation_id)
-                if current is None:
-                    raise HttpError(404, "RESERVATION_NOT_FOUND")
-                if current.status == "CONFIRMED":
-                    return current
-                raise HttpError(409, "RESERVATION_RELEASED")
-            await outbox.enqueue(conn, SCHEMA, INVENTORY_STREAM, make_event(
-                "inventory.confirmed", self.item_key(r.store_id, r.product_id),
-                {"reservation_id": r.id, "store_id": r.store_id, "product_id": r.product_id, "qty": r.qty},
-            ))
+        r = await repo.confirm(db.pool, reservation_id, self.envelope("inventory.confirmed"), INVENTORY_STREAM)
+        if r is None:  # not open: already confirmed (a repeat), released, or unknown
+            current = await repo.get(db.pool, reservation_id)
+            if current is None:
+                raise HttpError(404, "RESERVATION_NOT_FOUND")
+            if current.status == "CONFIRMED":
+                return current
+            raise HttpError(409, "RESERVATION_RELEASED")
         return r
 
     async def _restock(self, conn: asyncpg.Connection, store_id: str, product_id: str, qty: int,

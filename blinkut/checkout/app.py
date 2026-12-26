@@ -3,7 +3,7 @@ import os
 os.environ.setdefault("SERVICE_NAME", "checkout")
 
 from fastapi import Header, Request  # noqa: E402
-from fastapi.responses import JSONResponse  # noqa: E402
+from fastapi.responses import Response  # noqa: E402
 
 from ..common.http import create_app, current_user  # noqa: E402
 from ..common.outbox import outbox  # noqa: E402
@@ -25,12 +25,13 @@ async def checkout(request: Request, body: CheckoutRequest,
                    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
                    mock_outcome: str | None = Header(default=None, alias="X-Mock-Payment")):
     order, created = await service.checkout(current_user(request), body.reservation_id, idempotency_key, mock_outcome)
-    return JSONResponse(OrderView.of(order).model_dump(mode="json"), status_code=201 if created else 200)
+    return Response(OrderView.json(order), status_code=201 if created else 200, media_type="application/json")
 
 
 @app.get("/orders/{order_id}", response_model=OrderView)
 async def get_order(request: Request, order_id: str):
-    return OrderView.of(await service.get_order(current_user(request), order_id))
+    return Response(OrderView.json(await service.get_order(current_user(request), order_id)),
+                    media_type="application/json")
 
 
 @app.post("/payments/webhook", response_model=WebhookAck)

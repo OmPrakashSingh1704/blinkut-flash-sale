@@ -82,9 +82,15 @@ class CheckoutTransactions(unittest.IsolatedAsyncioTestCase):
     async def test_webhook_retry_is_processed_when_the_move_failed(self):
         order, _ = await service.checkout(self.user, f"res_{uuid.uuid4().hex}", str(uuid.uuid4()))
         raw, sig = self._webhook(order.id)
-        with mock.patch.object(saga, "mark_paid", side_effect=RuntimeError("database blip")):
-            with self.assertRaises(RuntimeError):
+        # The one statement fails (here: its event is invalid): Postgres keeps neither the
+        # order's move nor the payment record, so the redelivery is processed, not ignored.
+        real = saga.envelope
+        bad = lambda type_, order_id: {**real(type_, order_id), "event_id": "not-a-uuid"}
+        with mock.patch.object(saga, "envelope", side_effect=bad):
+            with self.assertRaises(asyncpg.PostgresError):
                 await service.handle_webhook(raw, sig)
+        self.assertIsNone(await db.pool.fetchval(
+            "SELECT 1 FROM checkout.payment_events WHERE order_id = $1", order.id))
         ack = await service.handle_webhook(raw, sig)  # the provider redelivers the same event
         self.assertFalse(ack.duplicate)
         self.assertEqual((await orders.get(db.pool, order.id)).status, "PAID")
@@ -97,6 +103,44 @@ class CheckoutTransactions(unittest.IsolatedAsyncioTestCase):
         stored = await orders.get(db.pool, order.id)
         self.assertEqual((stored.status, stored.failure_reason), ("CANCELLING", "PAYMENT_FAILED"))
         saga.cancel.assert_called_once()
+
+    async def outbox(self, order_id: str, type_: str) -> dict:
+        payload = await db.pool.fetchval(
+            "SELECT payload FROM checkout.outbox WHERE key = $1 AND type = $2", order_id, type_)
+        self.assertIsNotNone(payload, f"no {type_} event")
+        return payload
+
+    async def test_paid_webhook_writes_the_event_and_the_record_with_the_move(self):
+        order, _ = await service.checkout(self.user, f"res_{uuid.uuid4().hex}", str(uuid.uuid4()))
+        raw, sig = self._webhook(order.id)
+        await service.handle_webhook(raw, sig)
+        paid = await orders.get(db.pool, order.id)
+        event = await self.outbox(order.id, "order.paid")
+        # The event's data is built in SQL now; it must be what CheckoutSaga.order_event makes.
+        self.assertEqual(event["data"], saga.order_event("order.paid", paid)["data"])
+        self.assertEqual((event["key"], event["schema_version"]), (order.id, 1))
+        self.assertEqual(await db.pool.fetchval(
+            "SELECT type FROM checkout.payment_events WHERE order_id = $1", order.id), "succeeded")
+
+    async def test_payment_for_a_cancelled_order_is_flagged_for_refund(self):
+        order, _ = await service.checkout(self.user, f"res_{uuid.uuid4().hex}", str(uuid.uuid4()))
+        await orders.move(db.pool, order.id, "PENDING_PAYMENT", "CANCELLED", failure_reason="PAYMENT_TIMEOUT")
+        raw, sig = self._webhook(order.id)
+        self.assertFalse((await service.handle_webhook(raw, sig)).duplicate)
+        stored = await orders.get(db.pool, order.id)
+        self.assertEqual((stored.status, stored.refund_status), ("CANCELLED", "PENDING"))
+        self.assertTrue((await service.handle_webhook(raw, sig)).duplicate)
+
+    async def test_moves_write_their_events(self):
+        order, _ = await service.checkout(self.user, f"res_{uuid.uuid4().hex}", str(uuid.uuid4()))
+        await orders.move(db.pool, order.id, "PENDING_PAYMENT", "PAID")
+        confirmed = await saga.move(order.id, "PAID", "CONFIRMED", "order.confirmed")
+        self.assertEqual(confirmed.status, "CONFIRMED")
+        event = await self.outbox(order.id, "order.confirmed")
+        self.assertEqual(event["data"], saga.order_event("order.confirmed", confirmed)["data"])
+        self.assertIsNone(await saga.move(order.id, "PAID", "CONFIRMED", "order.confirmed"))  # not again
+        self.assertEqual(await db.pool.fetchval(
+            "SELECT count(*) FROM checkout.outbox WHERE key = $1 AND type = 'order.confirmed'", order.id), 1)
 
 
 @unittest.skipUnless(DSN, "set TEST_DATABASE_URL to run")

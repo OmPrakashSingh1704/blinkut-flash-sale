@@ -3,6 +3,7 @@ handling payment webhooks. The saga drives everything after the charge request."
 
 import hashlib
 import json
+import time
 from types import SimpleNamespace
 
 from ..common.config import settings
@@ -27,8 +28,12 @@ FAILED = {"payment.failed", "payment_failed", "charge.failed", "failed", "failur
 
 
 class CheckoutService(metaclass=Singleton):
+    LOCAL_PRICE_TTL_S = 60  # in-process copy, in front of Redis (jittered)
+    LOCAL_PRICE_MAX = 50_000  # items; the copy is dropped and refilled past this
+
     def __init__(self) -> None:
         self._price_flight = SingleFlight()  # many first checkouts of one item share one lookup
+        self._prices: dict[str, tuple[int, float]] = {}  # key -> (price, expires on the monotonic clock)
 
     @property
     def hold_seconds(self) -> float:
@@ -36,15 +41,26 @@ class CheckoutService(metaclass=Singleton):
         return settings.payment_timeout_seconds + settings.hold_margin_seconds
 
     async def unit_price(self, store_id: str, product_id: str) -> int:
-        """Cached for an hour (prices don't change mid-sale); a miss goes to the catalog once per item."""
+        """Prices don't change mid-sale. Kept in this process for about a minute, in Redis for
+        about an hour (shared by every process); a miss in both goes to the catalog, once per item."""
         key = f"price:{store_id}:{product_id}"
+        now = time.monotonic()
+        local = self._prices.get(key)
+        if local and local[1] > now:
+            return local[0]
+        price = None
         try:
             cached = await redis.client.get(key)
             if cached:
-                return int(cached)
+                price = int(cached)
         except Exception:
             pass
-        return await self._price_flight.do(key, lambda: self._load_price(key, store_id, product_id))
+        if price is None:
+            price = await self._price_flight.do(key, lambda: self._load_price(key, store_id, product_id))
+        if len(self._prices) >= self.LOCAL_PRICE_MAX:
+            self._prices.clear()
+        self._prices[key] = (price, now + jitter(self.LOCAL_PRICE_TTL_S))
+        return price
 
     async def _load_price(self, key: str, store_id: str, product_id: str) -> int:
         price = None
@@ -156,13 +172,25 @@ class CheckoutService(metaclass=Singleton):
         # order's move commit together: if the move fails, so does the record, and the
         # provider's retry is processed instead of being dropped as a duplicate.
         succeeded = event.outcome == "succeeded"
-        async with db.transaction() as conn:
-            if not await payment_event_repository.record_once(conn, event, payload):
-                return WebhookAck(duplicate=True)
-            if succeeded:
-                moved = await saga.mark_paid(conn, event.order_id, event.payment_id)
-            else:
-                moved = await saga.mark_failed(conn, event.order_id, "PAYMENT_FAILED")
+        record = (event.event_id, event.outcome, payload)
+        # The usual case, in one statement: the order moves out of PENDING_PAYMENT, with its
+        # event (order.paid) and the payment record.
+        if succeeded:
+            moved = await saga.move(event.order_id, "PENDING_PAYMENT", "PAID", "order.paid",
+                                    payment_id=event.payment_id, payment_event=record)
+        else:
+            moved = await orders.move(db.pool, event.order_id, "PENDING_PAYMENT", "CANCELLING",
+                                      failure_reason="PAYMENT_FAILED", payment_event=record)
+        if moved is None:
+            # It didn't move: a repeat, or a payment for an order already given up on (flag
+            # a refund). The record and any change still commit together.
+            async with db.transaction() as conn:
+                if not await payment_event_repository.record_once(conn, event, payload):
+                    return WebhookAck(duplicate=True)
+                if succeeded:
+                    moved = await saga.mark_paid(conn, event.order_id, event.payment_id)
+                else:
+                    moved = await saga.mark_failed(conn, event.order_id, "PAYMENT_FAILED")
         log.step("payment webhook", order_id=event.order_id, outcome=event.outcome, event_id=event.event_id)
         if moved:
             try:  # inventory steps; the state change is saved, so the sweeper finishes them if this fails
