@@ -48,6 +48,14 @@ class Logger(metaclass=Singleton):
     def info(self, msg: str, **fields) -> None:
         self._log(logging.INFO, msg, **fields)
 
+    def step(self, msg: str, **fields) -> None:
+        """A routine success on the purchase path (reserved, order created, charge accepted,
+        webhook processed, order confirmed): several per purchase. Info, except with
+        QUIET_REQUEST_LOGS (production), where at hundreds of purchases a second the lines
+        cost more CPU than they are worth; failures and warnings are always logged."""
+        if not settings.quiet_request_logs:
+            self._log(logging.INFO, msg, **fields)
+
     def warning(self, msg: str, **fields) -> None:
         self._log(logging.WARNING, msg, **fields)
 

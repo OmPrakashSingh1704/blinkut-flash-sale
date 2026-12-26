@@ -6,6 +6,7 @@ import uuid
 
 import httpx
 
+from blinkut.common.jitter import SPREAD
 from blinkut.common.redisx import redis
 from blinkut.common.security import tokens
 from blinkut.common.sold_out import sold_out_flag
@@ -49,4 +50,5 @@ class GatewayAnswersSoldOut(unittest.IsolatedAsyncioTestCase):
     async def test_flag_expires_on_its_own(self):
         await sold_out_flag.set(self.store, self.product)
         ttl_ms = await redis.client.pttl(sold_out_flag.key(self.store, self.product))
-        self.assertTrue(0 < ttl_ms <= 1_000)  # a false "sold out" lasts at most a second
+        # A false "sold out" lasts about a second: 1 s, jittered by up to SPREAD either way.
+        self.assertTrue(0 < ttl_ms <= sold_out_flag.TTL_MS * (1 + SPREAD))

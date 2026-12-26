@@ -7,6 +7,8 @@ import unittest
 import uuid
 from unittest import mock
 
+import asyncpg
+
 from blinkut.common import consumer as consumer_module
 from blinkut.common.consumer import StreamConsumer
 from blinkut.common.db import db
@@ -61,10 +63,15 @@ class CheckoutTransactions(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(err.exception.code, "IDEMPOTENCY_KEY_REUSED")
 
     async def test_failed_order_insert_leaves_no_key(self):
+        # The event's insert fails inside the one statement: Postgres keeps none of it.
         res, key = f"res_{uuid.uuid4().hex}", str(uuid.uuid4())
-        with mock.patch.object(saga, "publish", side_effect=RuntimeError("outbox down")):
-            with self.assertRaises(RuntimeError):
+        real = saga.order_event
+        bad_event = lambda type_, order: {**real(type_, order), "event_id": "not-a-uuid"}
+        with mock.patch.object(saga, "order_event", side_effect=bad_event):
+            with self.assertRaises(asyncpg.PostgresError):
                 await service.checkout(self.user, res, key)
+        self.assertIsNone(await db.pool.fetchval(
+            "SELECT 1 FROM checkout.orders WHERE reservation_id = $1", res))
         order, created = await service.checkout(self.user, res, key)  # the retry is a fresh checkout
         self.assertTrue(created)
 

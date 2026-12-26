@@ -32,13 +32,22 @@ class CheckoutSaga(metaclass=Singleton):
     def __init__(self) -> None:
         self._charges: set[asyncio.Task] = set()  # strong references, so running charges aren't collected
 
-    async def publish(self, conn: asyncpg.Connection, type_: str, order: Order) -> None:
-        await outbox.enqueue(conn, SCHEMA, CHECKOUT_STREAM, make_event(type_, order.id, {
+    @staticmethod
+    def order_event(type_: str, order) -> dict:
+        """An order event. `order` is an Order, or anything with its fields (a draft not yet saved)."""
+        return make_event(type_, order.id, {
             "order_id": order.id, "user_id": order.user_id, "reservation_id": order.reservation_id,
             "store_id": order.store_id, "product_id": order.product_id, "qty": order.qty,
             "amount_paise": order.amount_paise, "status": order.status, "failure_reason": order.failure_reason,
-        }))
+        })
+
+    @staticmethod
+    def count(order: Order) -> None:
         metrics.orders.labels(order.status, order.failure_reason or "").inc()
+
+    async def publish(self, conn: asyncpg.Connection, type_: str, order: Order) -> None:
+        await outbox.enqueue(conn, SCHEMA, CHECKOUT_STREAM, self.order_event(type_, order))
+        self.count(order)
 
     async def request_charge(self, order: Order, mock_outcome: str | None = None) -> None:
         """Asks the provider to charge. The provider dedupes on the order id, so a repeat is
@@ -100,7 +109,7 @@ class CheckoutSaga(metaclass=Singleton):
                 done = await orders.transition(conn, order_id, "PAID", "CONFIRMED")
                 if done:
                     await self.publish(conn, "order.confirmed", done)
-                    log.info("order confirmed", order_id=order_id)
+                    log.step("order confirmed", order_id=order_id)
             elif r.status_code == 409:
                 # The hold was released before payment landed: cancel and refund.
                 done = await orders.transition(conn, order_id, "PAID", "CANCELLED",

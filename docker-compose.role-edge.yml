@@ -1,7 +1,8 @@
-# Three-server production, machine 3: the public address. Caddy (TLS, load protection),
-# Redis, Prometheus, Loki, Grafana, the ops copilot, and Vector for this machine's logs.
+# Production edge server: the public address. Caddy (TLS, load protection), Redis,
+# Prometheus, Loki, Grafana, the ops copilot, the payment mock (an outside provider's
+# stand-in, kept off the app servers), and Vector for this machine's logs.
 #   docker compose -f docker-compose.yml -f docker-compose.prod.yml -f docker-compose.role-edge.yml \
-#     up -d caddy redis prometheus loki grafana ops vector
+#     up -d caddy redis prometheus loki grafana ops payment-mock vector
 # "gateway" and the other services point at machine 2, "postgres" at machine 1.
 # With a second app server, GATEWAYS lists both gateways for Caddy, and Prometheus
 # finds its services in ops/extra-targets/ (both written by aws_deploy_cluster.sh).
@@ -11,7 +12,6 @@ x-app: &app
   - "catalog:${APP_PRIVATE_IP}"
   - "inventory:${APP_PRIVATE_IP}"
   - "checkout:${APP_PRIVATE_IP}"
-  - "payment-mock:${APP_PRIVATE_IP}"
   - "notifier:${APP_PRIVATE_IP}"
 
 services:
@@ -26,6 +26,10 @@ services:
 
   prometheus:
     extra_hosts: *app
+
+  payment-mock:  # charged by checkout on the app servers; calls each one's webhook back
+    depends_on: !override {redis: {condition: service_healthy}}
+    ports: ["${EDGE_PRIVATE_IP}:3004:3004"]
 
   ops:
     depends_on: !override {redis: {condition: service_healthy}}

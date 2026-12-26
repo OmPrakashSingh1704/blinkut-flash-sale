@@ -1,6 +1,8 @@
-# Three-server production, machine 2: the shop's services, several processes each.
+# Production app server(s): the shop's services, several processes each.
 #   docker compose -f docker-compose.yml -f docker-compose.prod.yml -f docker-compose.role-app.yml \
-#     up -d gateway catalog inventory checkout payment-mock notifier vector
+#     up -d gateway catalog inventory checkout notifier vector
+# The payment mock runs on the edge server: it stands in for an outside provider, so it
+# doesn't take the shop's CPU.
 # Containers keep their usual names for what runs elsewhere: extra_hosts points
 # "postgres" at machine 1 and "redis" and "loki" at machine 3. Ports are published on the
 # private address only, for Caddy (gateway) and Prometheus (every service's /metrics).
@@ -9,7 +11,7 @@
 # Postgres allows 150 connections. Pools per app server: catalog 8, inventory 2 x 14,
 # checkout 2 x 14, notifier 3 = 67; two servers and the copilot's 5 = 139.
 
-x-remote: &remote ["postgres:${DB_PRIVATE_IP}", "redis:${EDGE_PRIVATE_IP}"]
+x-remote: &remote ["postgres:${DB_PRIVATE_IP}", "redis:${EDGE_PRIVATE_IP}", "payment-mock:${EDGE_PRIVATE_IP}"]
 
 services:
   migrate:
@@ -32,15 +34,12 @@ services:
     depends_on: !override {migrate: {condition: service_completed_successfully}}
     ports: ["${APP_PRIVATE_IP}:3002:3002"]
   checkout:
-    environment: { PG_POOL_MAX: "14" }
+    # Payment webhooks come back to this server's checkout (its own address in the charge
+    # request), so each app server handles the webhooks for its own orders.
+    environment: { PG_POOL_MAX: "14", CHECKOUT_URL: "http://${APP_PRIVATE_IP}:3003" }
     extra_hosts: *remote
     depends_on: !override {migrate: {condition: service_completed_successfully}}
     ports: ["${APP_PRIVATE_IP}:3003:3003"]
-  payment-mock:
-    extra_hosts: *remote
-    depends_on: !override {migrate: {condition: service_completed_successfully}}
-    ports: ["${APP_PRIVATE_IP}:3004:3004"]
-    deploy: { resources: { limits: { memory: 192m } } }
   notifier:
     environment: { PG_POOL_MAX: "3" }
     extra_hosts: *remote

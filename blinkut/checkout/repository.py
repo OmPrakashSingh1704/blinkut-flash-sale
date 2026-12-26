@@ -30,15 +30,29 @@ class OrderRepository(metaclass=Singleton):
     async def by_reservation(self, conn, reservation_id: str) -> Order | None:
         return _order(await conn.fetchrow("SELECT * FROM checkout.orders WHERE reservation_id = $1", reservation_id))
 
-    async def create(self, conn: asyncpg.Connection, order_id: str, user_id: str, reservation_id: str, store_id: str,
-                     product_id: str, qty: int, amount_paise: int, pay_window_seconds: float) -> Order | None:
-        """None if an order for this reservation already exists."""
+    async def create_with_event(self, conn, draft, pay_window_seconds: float, event: dict, stream: str,
+                                idempotency_key: str, request_hash: str) -> Order | None:
+        """The order, its order.created event (outbox) and the idempotency key in one statement:
+        one round trip and one transaction instead of five round trips (begin, three inserts,
+        commit). None, and nothing written, if this reservation already has an order."""
         return _order(await conn.fetchrow(
-            """INSERT INTO checkout.orders (id, user_id, reservation_id, store_id, product_id, qty, amount_paise,
-                                            status, pay_deadline)
-               VALUES ($1, $2, $3, $4, $5, $6, $7, 'PENDING_PAYMENT', now() + make_interval(secs => $8))
-               ON CONFLICT (reservation_id) DO NOTHING RETURNING *""",
-            order_id, user_id, reservation_id, store_id, product_id, qty, amount_paise, float(pay_window_seconds),
+            """WITH o AS (
+                 INSERT INTO checkout.orders (id, user_id, reservation_id, store_id, product_id, qty,
+                                              amount_paise, status, pay_deadline)
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, 'PENDING_PAYMENT', now() + make_interval(secs => $8))
+                 ON CONFLICT (reservation_id) DO NOTHING RETURNING *
+               ), e AS (
+                 INSERT INTO checkout.outbox (event_id, stream, type, key, payload)
+                 SELECT $9::uuid, $10, $11, $12, $13::jsonb FROM o
+               ), k AS (
+                 INSERT INTO checkout.idempotency_keys (user_id, key, request_hash, order_id)
+                 SELECT o.user_id, $14, $15, o.id FROM o ON CONFLICT DO NOTHING
+               )
+               SELECT * FROM o""",
+            draft.id, draft.user_id, draft.reservation_id, draft.store_id, draft.product_id, draft.qty,
+            draft.amount_paise, float(pay_window_seconds),
+            event["event_id"], stream, event["type"], event["key"], event,
+            idempotency_key, request_hash,
         ))
 
     async def transition(self, conn, order_id: str, from_status: str, to_status: str, *,

@@ -67,7 +67,7 @@ printf 'GRAFANA_ROOT_URL=%s\nEDGE_PRIVATE_IP=%s\nDB_PRIVATE_IP=%s\nAPP_PRIVATE_I
 mkdir -p ops/extra-targets && rm -f ops/extra-targets/*.json
 if [ -n "$APP2_IP" ]; then
   echo "GATEWAYS=gateway:3000 $APP2_IP:3000" >> .env
-  printf '[%s]\n' "$(for sp in gateway:3000 catalog:3001 inventory:3002 checkout:3003 payment-mock:3004 notifier:3006; do
+  printf '[%s]\n' "$(for sp in gateway:3000 catalog:3001 inventory:3002 checkout:3003 notifier:3006; do
     printf '{"targets":["%s:%s"],"labels":{"service":"%s"}},' "$APP2_IP" "${sp#*:}" "${sp%%:*}"; done | sed 's/,$//')" > ops/extra-targets/app2.json
 fi
 REMOTE
@@ -90,12 +90,27 @@ if "${EDGE[@]}" "sudo docker ps -q -f name=app-postgres-1 | grep -q ." \
   "${DB[@]}" "sudo docker exec app-postgres-1 psql -U postgres -d blinkut -c 'ANALYZE'" >/dev/null
 fi
 
-for name in "${APPS[@]}"; do  # one after the other: each runs the (idempotent) migrations first
-  declare -n box=$name
-  echo "== $name: the services"
-  # The services' image is built once, by "migrate" (see docker-compose.yml).
-  "${box[@]}" "cd ~/app && $BASE -f docker-compose.role-app.yml build migrate && $BASE -f docker-compose.role-app.yml up -d gateway catalog inventory checkout payment-mock notifier vector && sudo docker image prune -f >/dev/null"
-done
+# Run one command on several servers at once; fail if any of them fails.
+on_all() {  # "command" name...
+  local cmd=$1 pids=() name; shift
+  for name in "$@"; do
+    declare -n box=$name
+    ("${box[@]}" "$cmd" 2>&1 | sed "s/^/[$name] /") &  # pipefail: the server's status, not sed's
+    pids+=($!)
+  done
+  local failed=0 pid
+  for pid in "${pids[@]}"; do wait "$pid" || failed=1; done
+  return $failed
+}
+
+echo "== building the image on every server at once"
+# One image for every service, built by "migrate" (see docker-compose.yml).
+on_all "cd ~/app && $BASE build -q migrate" "${APPS[@]}" EDGE
+
+echo "== the app servers, together"
+# Each runs the migrations first; a lock lets only one apply them (tools/migrate.py).
+# The payment mock runs on the edge server (removed here if an older layout had it).
+on_all "cd ~/app && ($BASE rm -sf payment-mock >/dev/null 2>&1; true) && $BASE -f docker-compose.role-app.yml up -d gateway catalog inventory checkout notifier vector && sudo docker image prune -f >/dev/null" "${APPS[@]}"
 
 echo "== machine 3: edge"
 "${EDGE[@]}" bash -s <<'REMOTE'
@@ -103,10 +118,9 @@ set -euo pipefail
 cd ~/app
 BASE="sudo docker compose -f docker-compose.yml -f docker-compose.prod.yml"
 # What moved to the other machines (a no-op once they are gone). The Postgres volume stays.
-$BASE rm -sf gateway catalog inventory checkout payment-mock notifier migrate postgres >/dev/null 2>&1 || true
+$BASE rm -sf gateway catalog inventory checkout notifier migrate postgres >/dev/null 2>&1 || true
 EDGE="$BASE -f docker-compose.role-edge.yml"
-$EDGE build migrate  # the copilot (ops) runs the services' image, which "migrate" builds
-$EDGE up -d caddy redis prometheus loki grafana ops vector
+$EDGE up -d caddy redis prometheus loki grafana ops payment-mock vector
 # These read config files mounted from the repo, which `up` doesn't notice.
 $EDGE restart caddy grafana prometheus loki vector
 sudo docker image prune -f >/dev/null

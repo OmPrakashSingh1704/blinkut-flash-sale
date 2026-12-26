@@ -3,9 +3,11 @@ handling payment webhooks. The saga drives everything after the charge request."
 
 import hashlib
 import json
+from types import SimpleNamespace
 
 from ..common.config import settings
 from ..common.db import db
+from ..common.events import CHECKOUT_STREAM
 from ..common.http import HttpError
 from ..common.ids import new_id
 from ..common.jitter import jitter
@@ -97,15 +99,17 @@ class CheckoutService(metaclass=Singleton):
         hold = await self._claim_hold(reservation_id, user_id)
         amount = await self.unit_price(hold.store_id, hold.product_id) * hold.qty
 
-        # 4. Create the order, its event and the idempotency key in one commit. The unique
-        #    reservation_id settles a race between two requests.
-        async with db.transaction() as conn:
-            order = await orders.create(conn, new_id("ord_"), user_id, reservation_id, hold.store_id,
-                                        hold.product_id, hold.qty, amount, settings.payment_timeout_seconds)
-            if order:
-                await saga.publish(conn, "order.created", order)
-                await keys.remember(conn, user_id, idempotency_key, request_hash, order.id)
-        if order is None:
+        # 4. Create the order, its event and the idempotency key in one statement (one commit,
+        #    one round trip). The unique reservation_id settles a race between two requests.
+        draft = SimpleNamespace(id=new_id("ord_"), user_id=user_id, reservation_id=reservation_id,
+                                store_id=hold.store_id, product_id=hold.product_id, qty=hold.qty,
+                                amount_paise=amount, status="PENDING_PAYMENT", failure_reason=None)
+        order = await orders.create_with_event(pool, draft, settings.payment_timeout_seconds,
+                                               saga.order_event("order.created", draft), CHECKOUT_STREAM,
+                                               idempotency_key, request_hash)
+        if order:
+            saga.count(order)
+        else:
             order = await orders.by_reservation(pool, reservation_id)
             await keys.remember(pool, user_id, idempotency_key, request_hash, order.id)
             return order, False
@@ -113,7 +117,7 @@ class CheckoutService(metaclass=Singleton):
         # 5. Ask for payment without waiting: the buyer gets PENDING_PAYMENT now, and the
         #    webhook moves the order on. If the request fails, the sweeper retries it.
         saga.charge_in_background(order, mock_outcome)
-        log.info("order created", order_id=order.id, reservation_id=reservation_id, amount_paise=amount)
+        log.step("order created", order_id=order.id, reservation_id=reservation_id, amount_paise=amount)
         return order, True
 
     async def get_order(self, user_id: str, order_id: str) -> Order:
@@ -159,7 +163,7 @@ class CheckoutService(metaclass=Singleton):
                 moved = await saga.mark_paid(conn, event.order_id, event.payment_id)
             else:
                 moved = await saga.mark_failed(conn, event.order_id, "PAYMENT_FAILED")
-        log.info("payment webhook", order_id=event.order_id, outcome=event.outcome, event_id=event.event_id)
+        log.step("payment webhook", order_id=event.order_id, outcome=event.outcome, event_id=event.event_id)
         if moved:
             try:  # inventory steps; the state change is saved, so the sweeper finishes them if this fails
                 if succeeded:

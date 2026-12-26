@@ -55,7 +55,7 @@ class InventoryService(metaclass=Singleton):
                                                         req.product_id, req.user_id, req.qty, ttl)
             await self._publish_stock(conn, "inventory.reserved", stock, reservation_id=reservation.id, qty=req.qty)
         metrics.reservations.labels("ok").inc()
-        log.info("reserved", reservation_id=reservation.id, store_id=req.store_id, product_id=req.product_id,
+        log.step("reserved", reservation_id=reservation.id, store_id=req.store_id, product_id=req.product_id,
                  qty=req.qty, available=stock.available)
         return ReserveResponse(reservation_id=reservation.id, expires_at=reservation.expires_at, qty=req.qty)
 

@@ -50,7 +50,7 @@ class PaymentProvider(metaclass=Singleton):
             task = asyncio.create_task(self._settle(req, payment_id, outcome, correlation_id.get()))
             self._tasks.add(task)
             task.add_done_callback(self._tasks.discard)
-            log.info("charge accepted", order_id=req.order_id, payment_id=payment_id, outcome=outcome)
+            log.step("charge accepted", order_id=req.order_id, payment_id=payment_id, outcome=outcome)
         return ChargeResponse(payment_id=payment_id)
 
     async def refund(self, req: RefundRequest) -> RefundResponse:
