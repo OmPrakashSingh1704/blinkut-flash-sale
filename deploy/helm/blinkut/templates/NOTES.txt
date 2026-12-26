@@ -1,0 +1,9 @@
+Blinkut is starting. Pods wait for Postgres, run migrations (init container), then serve.
+
+  kubectl get pods,hpa -l app.kubernetes.io/instance={{ .Release.Name }}
+  kubectl port-forward svc/{{ include "blinkut.fullname" . }}-gateway 3000:3000
+  curl localhost:3000/api/stores/store_1/products     # the API
+  open http://localhost:3000/warroom                    # the live sale map
+
+Autoscaling: gateway, catalog, inventory, checkout and notifier scale on CPU
+(HorizontalPodAutoscaler; needs metrics-server). Watch: kubectl get hpa -w

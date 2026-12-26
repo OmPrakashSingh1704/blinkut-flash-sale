@@ -13,7 +13,7 @@ async def relay() -> None:
     await outbox.run_relay("inventory")
 
 
-app = create_app("Blinkut inventory service", background=[relay, service.run_sweeper])
+app = create_app("Blinkut inventory service", background=[relay, service.run_sweeper, service.run_invariant_check])
 
 
 @app.post("/internal/reserve", status_code=201, response_model=ReserveResponse)

@@ -1,0 +1,98 @@
+# Prometheus alert rules. Firing alerts show on the Grafana dashboard ("Firing alerts"),
+# in Prometheus (/alerts), and to the ops copilot (firing_alerts). Nothing is sent
+# anywhere: wiring an Alertmanager to a pager or Slack is a deployment choice.
+#
+# severity: critical = act now (correctness or an outage), warning = degrading,
+# info = worth knowing during a sale.
+groups:
+  - name: blinkut-correctness
+    rules:
+      - alert: StockOutOfRange
+        expr: max(inventory_stock_rows_out_of_range) > 0
+        labels: {severity: critical}
+        annotations:
+          summary: "{{ $value }} stock rows have available below 0 or above total: possible oversell"
+          action: "Stop the sale (EVAL / admin), then compare inventory.stock with inventory.reservations (loadtest/verify_oversell.sql)."
+
+      - alert: DeadLetters
+        expr: sum by (stream, group) (increase(events_consumed_total{result="dead_lettered"}[10m])) > 0
+        labels: {severity: warning}
+        annotations:
+          summary: "{{ $labels.group }} dead-lettered events from {{ $labels.stream }}"
+          action: "Inspect with `python -m tools.dlq list {{ $labels.stream }}`, fix the cause, then `python -m tools.dlq replay {{ $labels.stream }}`."
+
+  - name: blinkut-availability
+    rules:
+      - alert: ServiceDown
+        expr: up{job="blinkut"} == 0
+        for: 1m
+        labels: {severity: critical}
+        annotations:
+          summary: "{{ $labels.service }} on {{ $labels.instance }} is not answering"
+          action: "docker compose ps / logs on that server; the copilot's explain_errors names the cause."
+
+      - alert: HighErrorRate
+        expr: |
+          sum by (service) (rate(http_request_duration_seconds_count{status=~"5.."}[2m]))
+            / sum by (service) (rate(http_request_duration_seconds_count[2m])) > 0.01
+        for: 2m
+        labels: {severity: critical}
+        annotations:
+          summary: "{{ $labels.service }}: {{ $value | humanizePercentage }} of requests fail with 5xx"
+
+      - alert: DependencyFailing
+        expr: sum by (service, target) (rate(upstream_request_duration_seconds_count{outcome=~"5xx|timeout|unreachable"}[2m])) > 1
+        for: 2m
+        labels: {severity: warning}
+        annotations:
+          summary: "{{ $labels.service }} -> {{ $labels.target }}: {{ $value | humanize }} failed calls/s"
+
+      - alert: CheckoutSlow
+        expr: |
+          histogram_quantile(0.95, sum by (le) (rate(http_request_duration_seconds_bucket{service="checkout", route="/checkout"}[5m]))) > 2.5
+        for: 5m
+        labels: {severity: warning}
+        annotations:
+          summary: "Checkout p95 is {{ $value | humanizeDuration }}"
+
+  - name: blinkut-capacity
+    rules:
+      - alert: RedisMemoryHigh
+        expr: max(redis_memory_bytes{kind="used"}) / max(redis_memory_bytes{kind="max"} > 0) > 0.8
+        for: 1m
+        labels: {severity: warning}
+        annotations:
+          summary: "Redis is {{ $value | humanizePercentage }} full; at 100% the outbox relay can't publish"
+          action: "Check stream lengths (XLEN); lower STREAM_MAXLEN or raise maxmemory."
+
+      - alert: ConsumerFallingBehind
+        expr: max by (stream, group) (stream_consumer_lag) > 5000
+        for: 2m
+        labels: {severity: warning}
+        annotations:
+          summary: "{{ $labels.group }} is {{ $value }} events behind on {{ $labels.stream }}"
+
+      - alert: HeavyShedding
+        expr: sum(rate(gateway_shed_total[1m])) > 500
+        for: 5m
+        labels: {severity: info}
+        annotations:
+          summary: "The gateway is turning away {{ $value | humanize }} requests/s (429): demand is above capacity"
+
+  - name: blinkut-business
+    rules:
+      - alert: PaymentFailuresHigh
+        expr: |
+          sum(rate(checkout_orders_total{reason="PAYMENT_FAILED"}[5m]))
+            / sum(rate(checkout_orders_total{status="PENDING_PAYMENT"}[5m])) > 0.25
+        for: 5m
+        labels: {severity: warning}
+        annotations:
+          summary: "{{ $value | humanizePercentage }} of payments fail (normal: about 10% from the mock)"
+
+      - alert: ItemsSellingOutSoon
+        expr: max(live_items_selling_out_soon) > 0
+        labels: {severity: info}
+        annotations:
+          summary: "{{ $value }} items will sell out within 5 minutes at the current rate"
+          action: "See the war room (/warroom) for suggested transfers between nearby stores."

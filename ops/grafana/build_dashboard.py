@@ -70,6 +70,21 @@ SERVER_RPS = 'sum(rate(http_request_duration_seconds_count{service="gateway",rou
 
 
 def build() -> dict:
+    global _y
+    row("Alerts")
+    _panels.append({
+        "type": "table", "title": "Firing alerts", "datasource": PROM, "id": len(_panels) + 1,
+        "gridPos": {"x": 0, "y": _y, "w": 24, "h": 5},
+        "description": "Rules in ops/alerts.yml. Empty when all is well. Also in Prometheus at /alerts.",
+        "targets": [{"datasource": PROM, "refId": "A", "expr": 'ALERTS{alertstate="firing"}', "format": "table",
+                     "instant": True}],
+        "transformations": [{"id": "organize", "options": {
+            "excludeByName": {"Time": True, "Value": True, "__name__": True, "alertstate": True, "job": True},
+            "indexByName": {"severity": 0, "alertname": 1}}}],
+        "fieldConfig": {"defaults": {}, "overrides": []}, "options": {"showHeader": True},
+    })
+    _y += 5
+
     row("Overview")
     stat = {"reduceOptions": {"calcs": ["lastNotNull"]}, "colorMode": "value", "graphMode": "area"}
     cdn_note = ("All requests, including product pages CloudFront answers from its cache, which never reach "
@@ -133,6 +148,25 @@ def build() -> dict:
         "{{layer}}")], x=8, unit="percentunit")
     panel("timeseries", "Services up", [prom('up{job="blinkut"}', "{{service}}")], x=16,
           options={"legend": {"displayMode": "list", "placement": "bottom"}})
+
+    row("Live sale (from the war room's Redis view; /warroom)")
+    panel("timeseries", "Units reserved per second", [prom("max(live_units_per_second)", "units/s")], unit="short")
+    panel("timeseries", "Sell-out forecast and transfers", [
+        prom("max(live_items_selling_out_soon)", "items selling out within 5 min"),
+        prom("max(live_transfers_suggested)", "transfers suggested")], x=8, unit="short")
+    panel("timeseries", "Sold out at the buyer's store: what happened", [prom(
+        "sum by (outcome) (rate(gateway_sold_out_fallback_total[1m]))", "{{outcome}}")], x=16, unit="reqps",
+        description="saved: reserved at a nearby store instead; offered: nearby stores listed in the 409; "
+                    "none: no nearby store had it; missed: tried nearby stores, all gone.")
+    panel("stat", "Stock rows out of range (oversold)", [prom("max(inventory_stock_rows_out_of_range)")], w=6,
+          description="Checked by inventory in Postgres every 15 s. Must be 0.",
+          options={"colorMode": "background", "graphMode": "none"})
+    panel("timeseries", "Redis memory used", [prom(
+        'max(redis_memory_bytes{kind="used"}) / max(redis_memory_bytes{kind="max"} > 0)', "used / max")],
+        w=9, x=6, unit="percentunit")
+    panel("timeseries", "Event consumer lag", [prom("max by (stream, group) (stream_consumer_lag)", "{{group}} ← {{stream}}"),
+                                              prom("max by (stream, group) (stream_consumer_pending)", "{{group}} pending")],
+          w=9, x=15, unit="short")
 
     row("Dependencies")
     panel("timeseries", "Failed calls between services", [prom(

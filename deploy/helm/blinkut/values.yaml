@@ -1,0 +1,120 @@
+# Blinkut on Kubernetes. Every service runs the same image with its own command, as
+# in docker-compose.yml. Pods run one process each, and the HorizontalPodAutoscaler
+# adds pods under load (in Compose, WEB_CONCURRENCY adds processes instead).
+#
+#   helm install blinkut deploy/helm/blinkut --set image.repository=<registry>/blinkut-app
+#
+# Postgres and Redis: for production point databaseUrl / redisUrl at managed instances
+# (RDS, ElastiCache) and set postgres.enabled / redis.enabled to false. The in-cluster
+# ones below are single replicas, for trying the chart out.
+
+image:
+  repository: blinkut-app   # build with: docker build -t <registry>/blinkut-app:<tag> .
+  tag: latest
+  pullPolicy: IfNotPresent
+
+# Used when postgres.enabled / redis.enabled are false.
+databaseUrl: ""   # postgresql://user:pass@host:5432/blinkut
+redisUrl: ""      # redis://host:6379/0
+
+# Secrets. Left empty, random ones are generated on install and kept on upgrade.
+# Or name a Secret you manage yourself (keys: JWT_SECRET, INTERNAL_TOKEN, WEBHOOK_SECRET).
+secrets:
+  existingSecret: ""
+  jwtSecret: ""
+  internalToken: ""
+  # The payment provider's signing secret. Default: the evaluation's test secret (as in
+  # .env.example), so the brief's signed webhooks verify; set your provider's in production.
+  webhookSecret: whsec_aiopen_r2_test
+
+# Plain settings, passed to every service (see .env.example for all of them).
+config:
+  EVAL_ENABLED: "1"
+  QUIET_REQUEST_LOGS: "1"
+  LOG_LEVEL: INFO
+  RESERVATION_TTL_SECONDS: "120"
+  PAYMENT_TIMEOUT_SECONDS: "60"
+  USER_RATE_PER_S: "20"
+  USER_BURST: "40"
+  FLASH_ADMIT_PER_S: "2000"
+  FLASH_ADMIT_BURST: "2000"
+  MAX_INFLIGHT: "800"
+  SHED_QUEUE_MS: "0"   # needs an edge proxy that stamps X-Request-Start; off behind a plain ingress
+  CATALOG_CACHE_TTL_MS: "15000"
+  STREAM_MAXLEN: "200000"
+  PAY_FAIL_RATE: "0.1"
+  PAY_DROP_RATE: "0.02"
+  PAY_DUPLICATE_RATE: "0.1"
+
+# Connections: every pod opens up to pgPoolMax to Postgres. Keep
+#   sum over services of (autoscaling.maxReplicas x pgPoolMax)  <  Postgres max_connections
+# Defaults: (8 + 8 + 4 + 2) x 8 = 176 < 300.
+pgPoolMax: 8
+
+services:
+  gateway:
+    module: blinkut.gateway.app:app
+    port: 3000
+    usesDb: false
+    resources: {requests: {cpu: 250m, memory: 192Mi}, limits: {cpu: "1", memory: 512Mi}}
+    autoscaling: {enabled: true, minReplicas: 2, maxReplicas: 10, cpu: 60}
+  catalog:
+    module: blinkut.catalog.app:app
+    port: 3001
+    resources: {requests: {cpu: 150m, memory: 192Mi}, limits: {cpu: "1", memory: 512Mi}}
+    autoscaling: {enabled: true, minReplicas: 2, maxReplicas: 4, cpu: 60}
+  inventory:
+    module: blinkut.inventory.app:app
+    port: 3002
+    resources: {requests: {cpu: 250m, memory: 192Mi}, limits: {cpu: "1", memory: 512Mi}}
+    autoscaling: {enabled: true, minReplicas: 2, maxReplicas: 8, cpu: 60}
+  checkout:
+    module: blinkut.checkout.app:app
+    port: 3003
+    resources: {requests: {cpu: 250m, memory: 192Mi}, limits: {cpu: "1", memory: 512Mi}}
+    autoscaling: {enabled: true, minReplicas: 2, maxReplicas: 8, cpu: 60}
+  notifier:
+    command: ["python", "-m", "blinkut.notifier.main"]
+    port: 3006          # metrics only
+    http: false         # no API: probed on its metrics port
+    resources: {requests: {cpu: 50m, memory: 128Mi}, limits: {cpu: 500m, memory: 256Mi}}
+    autoscaling: {enabled: true, minReplicas: 1, maxReplicas: 2, cpu: 70}
+  payment-mock:
+    module: blinkut.payment_mock.app:app
+    port: 3004
+    usesDb: false
+    enabled: true       # off when a real payment provider is configured (PAYMENT_URL)
+    resources: {requests: {cpu: 100m, memory: 128Mi}, limits: {cpu: "1", memory: 256Mi}}
+    autoscaling: {enabled: false}
+    replicas: 1
+
+# How fast to scale. A flash sale arrives in seconds, so scale up at once (up to double,
+# or 4 pods, every 15 s) but scale down slowly (5 minutes without load), so a second
+# wave doesn't meet a cluster that just shrank.
+scaling:
+  upPercent: 100
+  upPods: 4
+  upPeriodSeconds: 15
+  downStabilizationSeconds: 300
+
+# Reach the gateway on every node at this port (e.g. 30080) without an ingress; empty = off.
+gatewayNodePort: ""
+
+ingress:
+  enabled: false
+  className: ""
+  host: ""          # e.g. sale.example.com
+  tls: []           # [{secretName: sale-tls, hosts: [sale.example.com]}]
+  annotations: {}
+
+# For trying the chart out only (single replica, no backups).
+postgres:
+  enabled: true
+  image: postgres:16
+  password: postgres
+  storage: 2Gi
+  maxConnections: 300
+redis:
+  enabled: true
+  image: redis:7
+  maxmemory: 512mb

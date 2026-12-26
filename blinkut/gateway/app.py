@@ -7,6 +7,7 @@ we don't serve gets 400. A future v2 gets its own router at /api/v2.
 """
 
 import os
+from pathlib import Path
 
 os.environ.setdefault("SERVICE_NAME", "gateway")
 
@@ -18,11 +19,15 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer  # noqa: E
 
 from ..common.config import settings  # noqa: E402
 from ..common.http import HttpError, create_app  # noqa: E402
+from ..common.live import SNAPSHOT as LIVE_SNAPSHOT  # noqa: E402
 from ..common.metrics import metrics  # noqa: E402
 from ..common.page_cache import page_cache_reader  # noqa: E402
+from ..common.redisx import redis  # noqa: E402
 from .schemas import (CheckoutRequest, ErrorResponse, EvalSetupRequest, EvalSetupResponse, Order,  # noqa: E402
-                      PaymentWebhookPayload, ProductPage, ReserveRequest, ReserveResponse, WebhookAck)
-from .service import authenticator, eval_setup_service, rate_limiter, upstream  # noqa: E402
+                      PaymentWebhookPayload, ProductPage, ReserveRequest, ReserveResponse, SoldOutResponse,
+                      WebhookAck)
+from .service import (authenticator, eval_setup_service, rate_limiter, sold_out_fallback,  # noqa: E402
+                      upstream)
 
 DESCRIPTION = """Zero-oversell flash sale API.
 
@@ -92,15 +97,25 @@ async def list_products(store_id: str, limit: int = Query(default=50, ge=1, le=s
 @v1.post("/cart/reserve", status_code=201, response_model=ReserveResponse, summary="Hold units of a product",
          responses={**AUTHED,
                     404: err("Unknown product at this store (PRODUCT_NOT_FOUND)"),
-                    409: err("Not enough stock left (SOLD_OUT)"),
+                    409: {"model": SoldOutResponse,
+                          "description": "Not enough stock left (SOLD_OUT), with the nearest stores that still have it"},
                     429: err("Rate limited, waiting room full (TOO_MANY_REQUESTS) or overloaded", retry=True)})
 async def reserve(body: ReserveRequest, uid: str = Depends(current_user)):
     # One Redis call: just sold out (answered here: after a sell-out most reserves are
     # repeats, and each would otherwise cost a call to inventory), the buyer's rate limit,
     # and the item's waiting room.
-    await rate_limiter.reserve_gate(uid, body.store_id, body.product_id)
-    return await upstream.forward(settings.inventory_url, "/internal/reserve",
-                                  json={**body.model_dump(), "user_id": uid})
+    try:
+        await rate_limiter.reserve_gate(uid, body.store_id, body.product_id)
+        relayed = await upstream.forward(settings.inventory_url, "/internal/reserve",
+                                         json={**body.model_dump(exclude={"nearest_if_sold_out"}), "user_id": uid})
+    except HttpError as e:
+        if e.code != "SOLD_OUT":
+            raise
+        relayed = None
+    if relayed is not None and not (relayed.status_code == 409 and b"SOLD_OUT" in relayed.body):
+        return relayed
+    # Sold out here: offer (or, if asked, reserve at) the nearest stores that have it.
+    return await sold_out_fallback.handle(body, uid)
 
 
 @v1.post("/checkout", status_code=201, response_model=Order, summary="Turn a reservation into an order and pay",
@@ -141,6 +156,17 @@ async def payment_webhook(request: Request, x_signature: str = Header(
     return await upstream.forward_raw(settings.checkout_url, "/payments/webhook", await request.body(), headers)
 
 
+@v1.get("/live", summary="The live sale, for the war room: stock per store, sell-out forecast, suggested transfers",
+        responses={**COMMON, 404: err("No sale has started yet (NO_SALE)")})
+async def live_sale():
+    """One Redis read: the snapshot the catalog rebuilds every 3 seconds. Public and
+    read-only, like the product pages."""
+    body = await redis.client.get(LIVE_SNAPSHOT)
+    if not body:
+        raise HttpError(404, "NO_SALE")
+    return Response(body, media_type="application/json", headers={"cache-control": "public, max-age=2"})
+
+
 @v1.post("/eval/setup", response_model=EvalSetupResponse, summary="Test hook: seed stock and create users",
          responses={**COMMON, 404: err("Disabled on this deployment (EVAL_ENABLED not set)")})
 async def eval_setup(body: EvalSetupRequest):
@@ -160,4 +186,13 @@ NEVER_SHED = frozenset(f"{prefix}/{path}" for prefix in ("/api/v1", "/api")
 app = create_app("Blinkut Flash Sale API", internal_auth=False, use_db=False, description=DESCRIPTION,
                  shed_on_queue_time=True, never_shed=NEVER_SHED)
 app.include_router(v1, prefix="/api/v1", tags=["v1"])
+
+WARROOM = (Path(__file__).parent / "warroom.html").read_bytes()
+
+
+@app.get("/warroom", include_in_schema=False)
+async def warroom():
+    """The war room: a live map of the sale. A static page that polls /api/v1/live."""
+    return Response(WARROOM, media_type="text/html; charset=utf-8", headers={"cache-control": "public, max-age=60"})
+
 app.include_router(v1, prefix="/api", tags=["v1 (unversioned alias, kept for the contract)"])

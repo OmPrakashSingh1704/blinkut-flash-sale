@@ -2,9 +2,12 @@
 backpressure, forwarding, and the eval setup hook. Holds no state of its own."""
 
 import random
+import time
 
+import orjson
 from fastapi.responses import Response
 
+from ..common import live
 from ..common.config import settings
 from ..common.http import HttpError, UpstreamResponse, service_client, spread_retry_after
 from ..common.log import log
@@ -14,7 +17,7 @@ from ..common.security import tokens
 from ..common.ids import new_id
 from ..common.singleton import Singleton
 from ..common.sold_out import sold_out_flag
-from .schemas import EvalSetupRequest, EvalSetupResponse, EvalUser
+from .schemas import EvalSetupRequest, EvalSetupResponse, EvalUser, NearbyStore, ReserveRequest
 
 # Token buckets in Redis, on the Redis clock so every gateway instance agrees.
 # take() returns 0 if a token was taken, else the milliseconds until one is free.
@@ -43,6 +46,37 @@ end
 # One bucket: {0 | wait_ms}.
 TOKEN_BUCKET = _TAKE + """
 return take(KEYS[1], ARGV[1], ARGV[2])
+"""
+
+# Before trying a nearby store for a buyer whose store sold out: that store's sold-out
+# flag (KEYS[1]) and its waiting room (KEYS[2]). The buyer's own rate limit was already
+# charged for this reserve. {0, 0} go ahead, {1, 0} sold out there, {3, wait_ms} queue full.
+ITEM_GATE = _TAKE + """
+if redis.call('EXISTS', KEYS[1]) == 1 then return {1, 0} end
+local wait = take(KEYS[2], ARGV[1], ARGV[2])
+if wait > 0 then return {3, wait} end
+return {0, 0}
+"""
+
+# The nearest stores that still have a product, in one call: stores by distance from
+# ARGV[1] within ARGV[4] km (GEO set KEYS[1]), then each one's units from the live mirror
+# (KEYS[2]). Returns up to ARGV[3] of {store, km, units} with at least ARGV[2] units;
+# {} if the store isn't on the map yet.
+NEARBY = """
+local ok, near = pcall(redis.call, 'GEOSEARCH', KEYS[1], 'FROMMEMBER', ARGV[1],
+                       'BYRADIUS', ARGV[4], 'km', 'ASC', 'COUNT', 100, 'WITHDIST')
+if not ok then return {} end
+local out = {}
+for _, m in ipairs(near) do
+  if m[1] ~= ARGV[1] then
+    local units = tonumber(redis.call('HGET', KEYS[2], m[1]) or '0')
+    if units >= tonumber(ARGV[2]) then
+      out[#out + 1] = {m[1], m[2], units}
+      if #out >= tonumber(ARGV[3]) then break end
+    end
+  end
+end
+return out
 """
 
 # Everything a reserve asks Redis, in one call: the sold-out flag (KEYS[1]), then the
@@ -74,7 +108,7 @@ class RateLimiter(metaclass=Singleton):
     def __init__(self) -> None:
         self._scripts: dict = {}
 
-    def _script(self, source: str):
+    def script(self, source: str):
         client = redis.client  # a script object belongs to the client it was made with
         found = self._scripts.get(source)
         if found is None or found[0] is not client:
@@ -90,7 +124,7 @@ class RateLimiter(metaclass=Singleton):
 
     async def per_user(self, user_id: str) -> None:
         try:
-            wait_ms = await self._script(TOKEN_BUCKET)(keys=[f"rl:user:{user_id}"],
+            wait_ms = await self.script(TOKEN_BUCKET)(keys=[f"rl:user:{user_id}"],
                                                        args=[settings.user_rate_per_s, settings.user_burst])
         except Exception as err:
             log.warning("rate limiter unavailable, letting request through", error=str(err))
@@ -104,7 +138,7 @@ class RateLimiter(metaclass=Singleton):
         steady rate and sends the rest back with Retry-After, so the inventory row sees a flow
         it can handle)."""
         try:
-            code, wait_ms = await self._script(RESERVE_GATE)(
+            code, wait_ms = await self.script(RESERVE_GATE)(
                 keys=[sold_out_flag.key(store_id, product_id), f"rl:user:{user_id}", f"rl:item:{store_id}:{product_id}"],
                 args=[settings.user_rate_per_s, settings.user_burst, settings.flash_admit_per_s, settings.flash_admit_burst])
         except Exception as err:
@@ -117,6 +151,17 @@ class RateLimiter(metaclass=Singleton):
             raise self._refuse("user_rate_limit", wait_ms)
         if code == 3:
             raise self._refuse("waiting_room", wait_ms)
+
+    async def item_open(self, store_id: str, product_id: str) -> bool:
+        """Whether a substitute store may be tried now: not flagged sold out, and its
+        waiting room has room. Fails open, like the other limits."""
+        try:
+            code, _wait = await self.script(ITEM_GATE)(
+                keys=[sold_out_flag.key(store_id, product_id), f"rl:item:{store_id}:{product_id}"],
+                args=[settings.flash_admit_per_s, settings.flash_admit_burst])
+        except Exception:
+            return True
+        return code == 0
 
 
 class UpstreamProxy(metaclass=Singleton):
@@ -158,6 +203,67 @@ class UpstreamProxy(metaclass=Singleton):
         return self._relay(r)
 
 
+class NearbyStores(metaclass=Singleton):
+    """The nearest stores that still have a product: from Redis only (store positions and a
+    live mirror of availability kept by the catalog). After a sell-out the same answer is
+    asked for many times a second, so each one is kept in this process for a second."""
+
+    RADIUS_KM = 30
+    LIMIT = 3
+    TTL_S = 1.0
+
+    def __init__(self) -> None:
+        self._cache: dict[tuple, tuple[float, list[NearbyStore]]] = {}
+
+    async def find(self, store_id: str, product_id: str, qty: int) -> list[NearbyStore]:
+        key = (store_id, product_id, qty)
+        now = time.monotonic()
+        hit = self._cache.get(key)
+        if hit and hit[0] > now:
+            return hit[1]
+        try:
+            rows = await rate_limiter.script(NEARBY)(
+                keys=[live.GEO, live.avail(product_id)], args=[store_id, qty, self.LIMIT, self.RADIUS_KM])
+        except Exception as err:
+            log.warning("nearby stores unavailable", error=str(err))
+            rows = []
+        found = [NearbyStore(store_id=s, distance_km=round(float(km), 1), available=int(units)) for s, km, units in rows]
+        if len(self._cache) > 10_000:
+            self._cache.clear()
+        self._cache[key] = (now + self.TTL_S, found)
+        return found
+
+
+class SoldOutFallback(metaclass=Singleton):
+    """Never lose a sale: when an item sells out at the buyer's store, offer the nearest
+    stores that still have it, or, if the buyer asked (nearest_if_sold_out), reserve
+    there straight away. Postgres still decides every reserve; this only picks where."""
+
+    TRIES = 3
+
+    async def handle(self, req: ReserveRequest, user_id: str) -> Response:
+        nearby = await nearby_stores.find(req.store_id, req.product_id, req.qty)
+        if req.nearest_if_sold_out and nearby:
+            for alt in nearby[:self.TRIES]:
+                if not await rate_limiter.item_open(alt.store_id, req.product_id):
+                    continue
+                relayed = await upstream.forward(settings.inventory_url, "/internal/reserve", json={
+                    "store_id": alt.store_id, "product_id": req.product_id, "qty": req.qty, "user_id": user_id})
+                if relayed.status_code == 201:
+                    metrics.sold_out_fallback.labels("saved").inc()
+                    body = orjson.loads(relayed.body)
+                    body.update(store_id=alt.store_id, instead_of=req.store_id, distance_km=alt.distance_km)
+                    return Response(orjson.dumps(body), status_code=201, media_type="application/json")
+                if relayed.status_code != 409:
+                    return relayed  # 429 / 503: the buyer retries as usual
+            metrics.sold_out_fallback.labels("missed").inc()
+            nearby = []  # every one tried has just sold out too
+        else:
+            metrics.sold_out_fallback.labels("offered" if nearby else "none").inc()
+        raise HttpError(409, "SOLD_OUT", "Sold out at this store" + (": nearby stores still have it" if nearby else ""),
+                        extra={"alternatives": [n.model_dump() for n in nearby]})
+
+
 class EvalSetupService(metaclass=Singleton):
     async def setup(self, req: EvalSetupRequest) -> EvalSetupResponse:
         """Test hook. Off unless EVAL_ENABLED is set on the deployment."""
@@ -182,3 +288,5 @@ authenticator = Authenticator()
 rate_limiter = RateLimiter()
 upstream = UpstreamProxy()
 eval_setup_service = EvalSetupService()
+nearby_stores = NearbyStores()
+sold_out_fallback = SoldOutFallback()

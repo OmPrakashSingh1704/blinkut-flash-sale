@@ -27,12 +27,14 @@ from .singleton import Singleton
 
 
 class HttpError(Exception):
-    def __init__(self, status: int, code: str, message: str | None = None, headers: dict | None = None):
+    def __init__(self, status: int, code: str, message: str | None = None, headers: dict | None = None,
+                 extra: dict | None = None):
         super().__init__(message or code)
         self.status = status
         self.code = code
         self.message = message or code
         self.headers = headers or {}
+        self.extra = extra or {}  # more fields for the body, e.g. alternatives on SOLD_OUT
 
 
 def _target(url: str) -> str:
@@ -327,7 +329,8 @@ def create_app(title: str, *, internal_auth: bool = True, use_db: bool = True,
 
     @app.exception_handler(HttpError)
     async def http_error(_request: Request, err: HttpError):
-        return JSONResponse({"error": err.code, "message": err.message}, status_code=err.status, headers=err.headers)
+        return JSONResponse({"error": err.code, "message": err.message, **err.extra},
+                            status_code=err.status, headers=err.headers)
 
     @app.exception_handler(RequestValidationError)
     async def bad_request(_request: Request, err: RequestValidationError):

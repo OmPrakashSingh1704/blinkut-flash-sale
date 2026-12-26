@@ -104,6 +104,43 @@ Observability runs beside it: Prometheus scrapes every service, Vector ships eve
 - **Cache stampede protection.** During a sale the version changes constantly, so misses are frequent. Concurrent misses in one process share a single query (single-flight). Across instances only the holder of a short Redis lock rebuilds a page, and everyone else gets the last good copy (stale-while-revalidate, kept 60 s). Fresh entries get ±20% TTL jitter so they don't expire together. Checkout's price lookups are single-flighted too.
 - If Redis is down, limits fail open and caches are skipped; correctness rests on Postgres alone.
 
+## The live sale board (Redis only)
+
+Three features read one live view of the sale: the war room (`/warroom`), the sell-out forecast with stock rebalancing, and "never lose a sale". That view lives in Redis only. Postgres remains the source of truth, and none of these features adds a query to it.
+
+```mermaid
+flowchart LR
+  inv[Inventory] -->|outbox| bus[(inventory.events)]
+  bus --> cat[Catalog consumer]
+  cat -->|read model| pg[(Postgres)]
+  cat -->|after each batch| mirror[(Redis: live:geo, live:avail:*,<br/>live:items:*, live:sold:*)]
+  mirror --> board[Snapshot every 3 s<br/>forecast + transfers]
+  board --> snap[(live:snapshot)]
+  snap --> gw1[Gateway /api/v1/live] --> war[War room page]
+  mirror --> gw2[Gateway: SOLD_OUT<br/>nearest stores]
+  inv -->|own check, every 15 s| inv2[(live:invariant)] --> snap
+```
+
+- **Recording.** The catalog's consumer already applies every inventory event. After each committed batch it writes to Redis in one pipeline:
+  - the item's latest available and total
+  - units reserved in the current 10-second window
+  - the store's position in a Redis GEO set
+
+  Redeliveries change nothing, because only events that changed the read model are recorded.
+- **Store positions.** Stores in this project carry no address, so each is placed from a hash of its id in one of 16 Indian cities, within 12 km of the centre: the same store always lands in the same spot. A real deployment would load addresses instead. Nothing else changes.
+- **Forecast and rebalancing** (`blinkut/catalog/live.py`, `plan()`). Every 3 s, one catalog process (it holds a Redis lease) reads the mirror and works out:
+  - each item's sales rate over the last minute, and when it will sell out at that rate
+  - which items will run out within 10 minutes, and how many units each needs to cover them
+  - which stores in the same city can spare some: they keep 1.5× what they expect to sell themselves, plus one
+  - transfers, nearest store first; whatever no nearby store can spare becomes a restock suggestion
+
+  `plan()` is a pure function and is unit-tested on hand-made numbers.
+- **Never lose a sale.** When an item is sold out at the buyer's store, the 409 also lists the nearest stores that still have it, up to 30 km. One Lua script answers this in a single Redis call: GEO search, then each candidate's availability. A buyer who sends `nearest_if_sold_out: true` gets the hold at the nearest such store instead (201, with `store_id`, `instead_of`, `distance_km`).
+  - Each substitute goes through its own sold-out flag and waiting room, and Postgres's conditional `UPDATE` still decides.
+  - After a sell-out the same question comes thousands of times a second, so each answer is kept in the gateway process for one second.
+  - Off by default, so the contract's reserve behaves exactly as before.
+- **The oversell figure on the war room** comes from inventory's own check, which counts stock rows outside 0…total in Postgres every 15 s and publishes the result to Redis and Prometheus. The war room only reads that published result.
+
 ## Ids, TTLs and Redis memory
 
 - **Ids are UUIDv7** (`blinkut/common/ids.py`): they sort by creation time, so new rows go to the end of each primary-key index instead of random pages, and an id shows when it was made. The code uses the standard library's `uuid.uuid7` on Python 3.14+, and the `uuid6` backport on 3.13.
@@ -122,6 +159,9 @@ Observability runs beside it: Prometheus scrapes every service, Vector ships eve
 - **Single-statement CTEs vs plain step-by-step SQL.** One statement per step is fewer round trips and shorter row locks; at the start of this work, Python time per request (driver, framework) was the limit, not Postgres. The cost: event payloads are partly built in SQL, so the event's shape lives in two places. Tests pin them together.
 - **Full copies of the services on each app server vs one server per service.** Adding a server adds capacity for everything and keeps calls local. The cost: the busiest service can't be scaled on its own.
 - **Payment mock on the edge server.** The mock stands in for an outside provider, so it belongs off the app servers. It now shares the edge with Caddy and Redis, which is the next server to fill up.
+- **A Redis mirror for the live view vs querying Postgres.** The war room, the forecast and the sold-out alternatives can each be asked for often, and Postgres is the one thing every purchase needs. So they read a mirror the catalog's consumer keeps anyway. It can trail Postgres by a moment. That's harmless here: an alternative store that has just sold out answers 409 to the actual reserve, and the gateway tries the next one.
+- **Placed stores vs real addresses.** Store positions are derived from ids, which is enough to show the mechanism. Real addresses would replace one function (`live.place`).
+- **Autoscaling on Kubernetes, not on the EC2 servers.** The Helm chart (`deploy/helm/blinkut`) scales gateway, catalog, inventory, checkout and notifier on CPU, quickly up and slowly down. It ran on a local k3s cluster, where the gateway went from 2 to 10 pods within 45 s of load starting. The live EC2 servers are not autoscaled, for two reasons: the account allows only small instance types, and the link must stay up until judging, so changing that setup now isn't worth the risk. Adding an app server there is one command.
 - **A rule-based copilot vs sending telemetry to a language model.** `explain_errors` checks known failure shapes (dependency down, failing, slow, restarted, traffic jump, payment failures) and shows the queries behind each claim, so its answers can be checked and it needs no outside service. An AI client that connects over MCP can still go further with the raw tools (`query_metrics`, `search_logs`, `trace_request`).
 
 ## What breaks first at 10x

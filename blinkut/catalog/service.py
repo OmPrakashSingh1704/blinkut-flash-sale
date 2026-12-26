@@ -18,6 +18,7 @@ from ..common.page_cache import page_cache_keys as keys, page_cache_reader
 from ..common.redisx import redis
 from ..common.singleflight import SingleFlight
 from ..common.singleton import Singleton
+from .live import live_board
 from .repository import catalog_repository as repo
 from .schemas import Product, ProductPage, ProductUpsert, StockChanged
 
@@ -181,6 +182,7 @@ class CatalogProjector(StreamConsumer):
         # (invalidate never raises: the page TTL bounds staleness if one is lost.)
         for store_id in dict.fromkeys(e["data"]["store_id"] for e in changed):
             await catalog_service.cache.invalidate(store_id)
+        await live_board.record(changed)  # the live sale board, in Redis (never raises)
 
 
 catalog_projector = CatalogProjector()

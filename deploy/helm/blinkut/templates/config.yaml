@@ -1,0 +1,32 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "blinkut.fullname" . }}-config
+  labels: {{- include "blinkut.labels" . | nindent 4 }}
+data:
+  DATABASE_URL: {{ include "blinkut.databaseUrl" . | quote }}
+  REDIS_URL: {{ include "blinkut.redisUrl" . | quote }}
+  CATALOG_URL: {{ include "blinkut.url" (list . "catalog") | quote }}
+  INVENTORY_URL: {{ include "blinkut.url" (list . "inventory") | quote }}
+  CHECKOUT_URL: {{ include "blinkut.url" (list . "checkout") | quote }}
+  PAYMENT_URL: {{ include "blinkut.url" (list . "payment-mock") | quote }}
+  PG_POOL_MAX: {{ .Values.pgPoolMax | quote }}
+  {{- range $k, $v := .Values.config }}
+  {{ $k }}: {{ $v | quote }}
+  {{- end }}
+---
+{{- if not .Values.secrets.existingSecret }}
+{{- $name := include "blinkut.secretName" . }}
+{{- $old := (lookup "v1" "Secret" .Release.Namespace $name).data | default dict }}
+apiVersion: v1
+kind: Secret
+metadata:
+  name: {{ $name }}
+  labels: {{- include "blinkut.labels" . | nindent 4 }}
+type: Opaque
+data:
+  {{- /* Given in values, else kept from the last install, else generated once. */}}
+  JWT_SECRET: {{ .Values.secrets.jwtSecret | b64enc | default (get $old "JWT_SECRET") | default (randAlphaNum 48 | b64enc) | quote }}
+  INTERNAL_TOKEN: {{ .Values.secrets.internalToken | b64enc | default (get $old "INTERNAL_TOKEN") | default (randAlphaNum 48 | b64enc) | quote }}
+  WEBHOOK_SECRET: {{ .Values.secrets.webhookSecret | b64enc | default (get $old "WEBHOOK_SECRET") | default (randAlphaNum 48 | b64enc) | quote }}
+{{- end }}

@@ -16,7 +16,7 @@
  "panels": [
   {
    "type": "row",
-   "title": "Overview",
+   "title": "Alerts",
    "collapsed": false,
    "gridPos": {
     "x": 0,
@@ -25,6 +25,71 @@
     "h": 1
    },
    "id": 1
+  },
+  {
+   "type": "table",
+   "title": "Firing alerts",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prom"
+   },
+   "id": 2,
+   "gridPos": {
+    "x": 0,
+    "y": 1,
+    "w": 24,
+    "h": 5
+   },
+   "description": "Rules in ops/alerts.yml. Empty when all is well. Also in Prometheus at /alerts.",
+   "targets": [
+    {
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prom"
+     },
+     "refId": "A",
+     "expr": "ALERTS{alertstate=\"firing\"}",
+     "format": "table",
+     "instant": true
+    }
+   ],
+   "transformations": [
+    {
+     "id": "organize",
+     "options": {
+      "excludeByName": {
+       "Time": true,
+       "Value": true,
+       "__name__": true,
+       "alertstate": true,
+       "job": true
+      },
+      "indexByName": {
+       "severity": 0,
+       "alertname": 1
+      }
+     }
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {},
+    "overrides": []
+   },
+   "options": {
+    "showHeader": true
+   }
+  },
+  {
+   "type": "row",
+   "title": "Overview",
+   "collapsed": false,
+   "gridPos": {
+    "x": 0,
+    "y": 6,
+    "w": 24,
+    "h": 1
+   },
+   "id": 3
   },
   {
    "type": "timeseries",
@@ -36,11 +101,11 @@
    },
    "gridPos": {
     "x": 0,
-    "y": 1,
+    "y": 7,
     "w": 6,
     "h": 5
    },
-   "id": 2,
+   "id": 4,
    "targets": [
     {
      "datasource": {
@@ -134,11 +199,11 @@
    },
    "gridPos": {
     "x": 6,
-    "y": 1,
+    "y": 7,
     "w": 3,
     "h": 5
    },
-   "id": 3,
+   "id": 5,
    "targets": [
     {
      "datasource": {
@@ -191,11 +256,11 @@
    },
    "gridPos": {
     "x": 9,
-    "y": 1,
+    "y": 7,
     "w": 3,
     "h": 5
    },
-   "id": 4,
+   "id": 6,
    "targets": [
     {
      "datasource": {
@@ -233,11 +298,11 @@
    },
    "gridPos": {
     "x": 12,
-    "y": 1,
+    "y": 7,
     "w": 3,
     "h": 5
    },
-   "id": 5,
+   "id": 7,
    "targets": [
     {
      "datasource": {
@@ -275,11 +340,11 @@
    },
    "gridPos": {
     "x": 15,
-    "y": 1,
+    "y": 7,
     "w": 3,
     "h": 5
    },
-   "id": 6,
+   "id": 8,
    "targets": [
     {
      "datasource": {
@@ -317,11 +382,11 @@
    },
    "gridPos": {
     "x": 18,
-    "y": 1,
+    "y": 7,
     "w": 3,
     "h": 5
    },
-   "id": 7,
+   "id": 9,
    "targets": [
     {
      "datasource": {
@@ -357,11 +422,11 @@
    },
    "gridPos": {
     "x": 21,
-    "y": 1,
+    "y": 7,
     "w": 3,
     "h": 5
    },
-   "id": 8,
+   "id": 10,
    "targets": [
     {
      "datasource": {
@@ -403,11 +468,11 @@
    "collapsed": false,
    "gridPos": {
     "x": 0,
-    "y": 6,
+    "y": 12,
     "w": 24,
     "h": 1
    },
-   "id": 9
+   "id": 11
   },
   {
    "type": "timeseries",
@@ -419,11 +484,11 @@
    },
    "gridPos": {
     "x": 0,
-    "y": 7,
+    "y": 13,
     "w": 12,
     "h": 8
    },
-   "id": 10,
+   "id": 12,
    "targets": [
     {
      "datasource": {
@@ -512,11 +577,11 @@
    },
    "gridPos": {
     "x": 12,
-    "y": 7,
+    "y": 13,
     "w": 6,
     "h": 8
    },
-   "id": 11,
+   "id": 13,
    "targets": [
     {
      "datasource": {
@@ -598,11 +663,11 @@
    },
    "gridPos": {
     "x": 18,
-    "y": 7,
+    "y": 13,
     "w": 6,
     "h": 8
    },
-   "id": 12,
+   "id": 14,
    "targets": [
     {
      "datasource": {
@@ -678,11 +743,11 @@
    "collapsed": false,
    "gridPos": {
     "x": 0,
-    "y": 15,
+    "y": 21,
     "w": 24,
     "h": 1
    },
-   "id": 13
+   "id": 15
   },
   {
    "type": "timeseries",
@@ -694,11 +759,11 @@
    },
    "gridPos": {
     "x": 0,
-    "y": 16,
+    "y": 22,
     "w": 8,
     "h": 8
    },
-   "id": 14,
+   "id": 16,
    "targets": [
     {
      "datasource": {
@@ -741,11 +806,11 @@
    },
    "gridPos": {
     "x": 8,
-    "y": 16,
+    "y": 22,
     "w": 8,
     "h": 8
    },
-   "id": 15,
+   "id": 17,
    "targets": [
     {
      "datasource": {
@@ -788,11 +853,11 @@
    },
    "gridPos": {
     "x": 16,
-    "y": 16,
+    "y": 22,
     "w": 8,
     "h": 8
    },
-   "id": 16,
+   "id": 18,
    "targets": [
     {
      "datasource": {
@@ -835,11 +900,11 @@
    },
    "gridPos": {
     "x": 0,
-    "y": 24,
+    "y": 30,
     "w": 24,
     "h": 8
    },
-   "id": 17,
+   "id": 19,
    "targets": [
     {
      "datasource": {
@@ -878,11 +943,11 @@
    "collapsed": false,
    "gridPos": {
     "x": 0,
-    "y": 32,
+    "y": 38,
     "w": 24,
     "h": 1
    },
-   "id": 18
+   "id": 20
   },
   {
    "type": "timeseries",
@@ -894,11 +959,11 @@
    },
    "gridPos": {
     "x": 0,
-    "y": 33,
+    "y": 39,
     "w": 8,
     "h": 8
    },
-   "id": 19,
+   "id": 21,
    "targets": [
     {
      "datasource": {
@@ -941,11 +1006,11 @@
    },
    "gridPos": {
     "x": 8,
-    "y": 33,
+    "y": 39,
     "w": 8,
     "h": 8
    },
-   "id": 20,
+   "id": 22,
    "targets": [
     {
      "datasource": {
@@ -988,11 +1053,11 @@
    },
    "gridPos": {
     "x": 16,
-    "y": 33,
+    "y": 39,
     "w": 8,
     "h": 8
    },
-   "id": 21,
+   "id": 23,
    "targets": [
     {
      "datasource": {
@@ -1035,11 +1100,11 @@
    },
    "gridPos": {
     "x": 0,
-    "y": 41,
+    "y": 47,
     "w": 8,
     "h": 8
    },
-   "id": 22,
+   "id": 24,
    "targets": [
     {
      "datasource": {
@@ -1091,11 +1156,11 @@
    },
    "gridPos": {
     "x": 8,
-    "y": 41,
+    "y": 47,
     "w": 8,
     "h": 8
    },
-   "id": 23,
+   "id": 25,
    "targets": [
     {
      "datasource": {
@@ -1138,11 +1203,11 @@
    },
    "gridPos": {
     "x": 16,
-    "y": 41,
+    "y": 47,
     "w": 8,
     "h": 8
    },
-   "id": 24,
+   "id": 26,
    "targets": [
     {
      "datasource": {
@@ -1176,15 +1241,315 @@
   },
   {
    "type": "row",
+   "title": "Live sale (from the war room's Redis view; /warroom)",
+   "collapsed": false,
+   "gridPos": {
+    "x": 0,
+    "y": 55,
+    "w": 24,
+    "h": 1
+   },
+   "id": 27
+  },
+  {
+   "type": "timeseries",
+   "title": "Units reserved per second",
+   "description": "",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prom"
+   },
+   "gridPos": {
+    "x": 0,
+    "y": 56,
+    "w": 8,
+    "h": 8
+   },
+   "id": 28,
+   "targets": [
+    {
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prom"
+     },
+     "expr": "max(live_units_per_second)",
+     "legendFormat": "units/s",
+     "refId": "A"
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "unit": "short",
+     "custom": {
+      "lineWidth": 1,
+      "fillOpacity": 8,
+      "showPoints": "never"
+     }
+    },
+    "overrides": []
+   },
+   "options": {
+    "legend": {
+     "displayMode": "list",
+     "placement": "bottom"
+    },
+    "tooltip": {
+     "mode": "multi"
+    }
+   }
+  },
+  {
+   "type": "timeseries",
+   "title": "Sell-out forecast and transfers",
+   "description": "",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prom"
+   },
+   "gridPos": {
+    "x": 8,
+    "y": 56,
+    "w": 8,
+    "h": 8
+   },
+   "id": 29,
+   "targets": [
+    {
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prom"
+     },
+     "expr": "max(live_items_selling_out_soon)",
+     "legendFormat": "items selling out within 5 min",
+     "refId": "A"
+    },
+    {
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prom"
+     },
+     "expr": "max(live_transfers_suggested)",
+     "legendFormat": "transfers suggested",
+     "refId": "B"
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "unit": "short",
+     "custom": {
+      "lineWidth": 1,
+      "fillOpacity": 8,
+      "showPoints": "never"
+     }
+    },
+    "overrides": []
+   },
+   "options": {
+    "legend": {
+     "displayMode": "list",
+     "placement": "bottom"
+    },
+    "tooltip": {
+     "mode": "multi"
+    }
+   }
+  },
+  {
+   "type": "timeseries",
+   "title": "Sold out at the buyer's store: what happened",
+   "description": "saved: reserved at a nearby store instead; offered: nearby stores listed in the 409; none: no nearby store had it; missed: tried nearby stores, all gone.",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prom"
+   },
+   "gridPos": {
+    "x": 16,
+    "y": 56,
+    "w": 8,
+    "h": 8
+   },
+   "id": 30,
+   "targets": [
+    {
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prom"
+     },
+     "expr": "sum by (outcome) (rate(gateway_sold_out_fallback_total[1m]))",
+     "legendFormat": "{{outcome}}",
+     "refId": "A"
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "unit": "reqps",
+     "custom": {
+      "lineWidth": 1,
+      "fillOpacity": 8,
+      "showPoints": "never"
+     }
+    },
+    "overrides": []
+   },
+   "options": {
+    "legend": {
+     "displayMode": "list",
+     "placement": "bottom"
+    },
+    "tooltip": {
+     "mode": "multi"
+    }
+   }
+  },
+  {
+   "type": "stat",
+   "title": "Stock rows out of range (oversold)",
+   "description": "Checked by inventory in Postgres every 15 s. Must be 0.",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prom"
+   },
+   "gridPos": {
+    "x": 0,
+    "y": 64,
+    "w": 6,
+    "h": 8
+   },
+   "id": 31,
+   "targets": [
+    {
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prom"
+     },
+     "expr": "max(inventory_stock_rows_out_of_range)",
+     "legendFormat": "",
+     "refId": "A"
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {},
+    "overrides": []
+   },
+   "options": {
+    "colorMode": "background",
+    "graphMode": "none"
+   }
+  },
+  {
+   "type": "timeseries",
+   "title": "Redis memory used",
+   "description": "",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prom"
+   },
+   "gridPos": {
+    "x": 6,
+    "y": 64,
+    "w": 9,
+    "h": 8
+   },
+   "id": 32,
+   "targets": [
+    {
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prom"
+     },
+     "expr": "max(redis_memory_bytes{kind=\"used\"}) / max(redis_memory_bytes{kind=\"max\"} > 0)",
+     "legendFormat": "used / max",
+     "refId": "A"
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "unit": "percentunit",
+     "custom": {
+      "lineWidth": 1,
+      "fillOpacity": 8,
+      "showPoints": "never"
+     }
+    },
+    "overrides": []
+   },
+   "options": {
+    "legend": {
+     "displayMode": "list",
+     "placement": "bottom"
+    },
+    "tooltip": {
+     "mode": "multi"
+    }
+   }
+  },
+  {
+   "type": "timeseries",
+   "title": "Event consumer lag",
+   "description": "",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prom"
+   },
+   "gridPos": {
+    "x": 15,
+    "y": 64,
+    "w": 9,
+    "h": 8
+   },
+   "id": 33,
+   "targets": [
+    {
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prom"
+     },
+     "expr": "max by (stream, group) (stream_consumer_lag)",
+     "legendFormat": "{{group}} ← {{stream}}",
+     "refId": "A"
+    },
+    {
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prom"
+     },
+     "expr": "max by (stream, group) (stream_consumer_pending)",
+     "legendFormat": "{{group}} pending",
+     "refId": "B"
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "unit": "short",
+     "custom": {
+      "lineWidth": 1,
+      "fillOpacity": 8,
+      "showPoints": "never"
+     }
+    },
+    "overrides": []
+   },
+   "options": {
+    "legend": {
+     "displayMode": "list",
+     "placement": "bottom"
+    },
+    "tooltip": {
+     "mode": "multi"
+    }
+   }
+  },
+  {
+   "type": "row",
    "title": "Dependencies",
    "collapsed": false,
    "gridPos": {
     "x": 0,
-    "y": 49,
+    "y": 72,
     "w": 24,
     "h": 1
    },
-   "id": 25
+   "id": 34
   },
   {
    "type": "timeseries",
@@ -1196,11 +1561,11 @@
    },
    "gridPos": {
     "x": 0,
-    "y": 50,
+    "y": 73,
     "w": 12,
     "h": 8
    },
-   "id": 26,
+   "id": 35,
    "targets": [
     {
      "datasource": {
@@ -1243,11 +1608,11 @@
    },
    "gridPos": {
     "x": 12,
-    "y": 50,
+    "y": 73,
     "w": 12,
     "h": 8
    },
-   "id": 27,
+   "id": 36,
    "targets": [
     {
      "datasource": {
@@ -1286,11 +1651,11 @@
    "collapsed": false,
    "gridPos": {
     "x": 0,
-    "y": 58,
+    "y": 81,
     "w": 24,
     "h": 1
    },
-   "id": 28
+   "id": 37
   },
   {
    "type": "timeseries",
@@ -1302,11 +1667,11 @@
    },
    "gridPos": {
     "x": 0,
-    "y": 59,
+    "y": 82,
     "w": 12,
     "h": 8
    },
-   "id": 29,
+   "id": 38,
    "targets": [
     {
      "datasource": {
@@ -1349,11 +1714,11 @@
    },
    "gridPos": {
     "x": 12,
-    "y": 59,
+    "y": 82,
     "w": 12,
     "h": 8
    },
-   "id": 30,
+   "id": 39,
    "targets": [
     {
      "datasource": {
@@ -1392,11 +1757,11 @@
    "collapsed": false,
    "gridPos": {
     "x": 0,
-    "y": 67,
+    "y": 90,
     "w": 24,
     "h": 1
    },
-   "id": 31
+   "id": 40
   },
   {
    "type": "timeseries",
@@ -1408,11 +1773,11 @@
    },
    "gridPos": {
     "x": 0,
-    "y": 68,
+    "y": 91,
     "w": 24,
     "h": 7
    },
-   "id": 32,
+   "id": 41,
    "targets": [
     {
      "datasource": {
@@ -1454,11 +1819,11 @@
    },
    "gridPos": {
     "x": 0,
-    "y": 75,
+    "y": 98,
     "w": 24,
     "h": 12
    },
-   "id": 33,
+   "id": 42,
    "targets": [
     {
      "datasource": {

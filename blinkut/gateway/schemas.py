@@ -14,6 +14,9 @@ class ReserveRequest(BaseModel):
     store_id: str = Id
     product_id: str = Id
     qty: int = Field(default=1, ge=1, le=10)
+    nearest_if_sold_out: bool = Field(
+        default=False, description="If the item has sold out at this store, reserve it at the nearest store "
+                                   "that still has it (the response says which). Off by default.")
 
 
 class CheckoutRequest(BaseModel):
@@ -51,6 +54,22 @@ class ReserveResponse(BaseModel):
     reservation_id: str
     expires_at: datetime = Field(description="The hold is released automatically after this")
     qty: int
+    store_id: str | None = Field(default=None, description="Only when nearest_if_sold_out moved the hold: "
+                                                           "the store it is at")
+    instead_of: str | None = Field(default=None, description="Only then: the store that had sold out")
+    distance_km: float | None = Field(default=None, description="Only then: how far the new store is")
+
+
+class NearbyStore(BaseModel):
+    store_id: str
+    distance_km: float
+    available: int = Field(description="Units the store had a moment ago (the reserve decides)")
+
+
+class SoldOutResponse(ErrorResponse):
+    """409 SOLD_OUT. Lists the nearest stores that still have the item (empty if none)."""
+
+    alternatives: list[NearbyStore] = []
 
 
 class Product(BaseModel):

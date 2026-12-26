@@ -1,0 +1,198 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Blinkut war room</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
+      integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="">
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
+        integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
+<style>
+  :root { --bg:#0b0f14; --panel:#121820; --line:#1e2733; --text:#e6edf3; --muted:#8b98a5;
+          --ok:#2fbf71; --warn:#f2b134; --bad:#ef5350; --accent:#4aa3ff; }
+  * { box-sizing: border-box; }
+  body { margin:0; font:14px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; background:var(--bg); color:var(--text);
+         display:grid; grid-template-rows:auto 1fr; height:100vh; }
+  header { display:flex; align-items:center; gap:18px; padding:10px 16px; border-bottom:1px solid var(--line); flex-wrap:wrap; }
+  h1 { font-size:16px; margin:0; letter-spacing:.02em; }
+  .sale { color:var(--muted); font-size:12px; }
+  .kpis { display:flex; gap:10px; flex-wrap:wrap; margin-left:auto; }
+  .kpi { background:var(--panel); border:1px solid var(--line); border-radius:8px; padding:6px 12px; min-width:118px; }
+  .kpi b { display:block; font-size:20px; font-variant-numeric:tabular-nums; }
+  .kpi span { color:var(--muted); font-size:11px; text-transform:uppercase; letter-spacing:.05em; }
+  .kpi.guard b { color:var(--ok); }
+  .kpi.guard.alarm { border-color:var(--bad); } .kpi.guard.alarm b { color:var(--bad); }
+  main { display:grid; grid-template-columns:1fr 380px; min-height:0; }
+  #map { height:100%; background:#0b0f14; }
+  aside { border-left:1px solid var(--line); overflow:auto; padding:12px 14px; }
+  h2 { font-size:12px; text-transform:uppercase; letter-spacing:.06em; color:var(--muted); margin:14px 0 6px; }
+  h2:first-child { margin-top:0; }
+  table { width:100%; border-collapse:collapse; font-variant-numeric:tabular-nums; }
+  td { padding:4px 4px; border-bottom:1px solid var(--line); font-size:12.5px; white-space:nowrap; }
+  td.id { max-width:150px; overflow:hidden; text-overflow:ellipsis; }
+  td.num { text-align:right; }
+  .eta-bad { color:var(--bad); font-weight:600; } .eta-warn { color:var(--warn); }
+  .empty { color:var(--muted); font-size:12px; padding:4px 0; }
+  .legend { display:flex; gap:12px; color:var(--muted); font-size:11px; margin-top:4px; flex-wrap:wrap; }
+  .dot { display:inline-block; width:9px; height:9px; border-radius:50%; margin-right:4px; vertical-align:-1px; }
+  #status { color:var(--muted); font-size:11px; }
+  .leaflet-popup-content-wrapper, .leaflet-popup-tip { background:var(--panel); color:var(--text); }
+  .leaflet-container a { color:var(--accent); }
+  @media (max-width: 900px) { main { grid-template-columns:1fr; grid-template-rows:55vh auto; } aside { border-left:0; } }
+</style>
+</head>
+<body>
+<header>
+  <div>
+    <h1>Blinkut war room</h1>
+    <div class="sale"><span id="sale">waiting for a sale…</span> · <span id="status">connecting</span></div>
+  </div>
+  <div class="kpis">
+    <div class="kpi"><span>units / min</span><b id="k-rate">–</b></div>
+    <div class="kpi"><span>units left</span><b id="k-left">–</b></div>
+    <div class="kpi"><span>items sold out</span><b id="k-out">–</b></div>
+    <div class="kpi"><span>sell out &lt; 5 min</span><b id="k-soon">–</b></div>
+    <div class="kpi guard" id="guard"><span>oversold</span><b id="k-over">–</b></div>
+  </div>
+</header>
+<main>
+  <div id="map"></div>
+  <aside>
+    <h2>Selling out next</h2>
+    <table id="hot"></table>
+    <h2>Suggested transfers (next 10 min)</h2>
+    <table id="transfers"></table>
+    <h2>Restock (no nearby store can spare it)</h2>
+    <table id="restock"></table>
+    <h2>Map</h2>
+    <div class="legend">
+      <span><i class="dot" style="background:var(--ok)"></i>over half left</span>
+      <span><i class="dot" style="background:var(--warn)"></i>under half</span>
+      <span><i class="dot" style="background:var(--bad)"></i>under 15%</span>
+      <span><i class="dot" style="background:#55606c"></i>sold out</span>
+      <span>size: stock · ring: selling now · dashed: transfer</span>
+    </div>
+    <p class="empty" id="guard-note"></p>
+  </aside>
+</main>
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+const fmt = new Intl.NumberFormat("en-IN");
+const map = L.map("map", { zoomControl: true, preferCanvas: true }).fitBounds([[7, 68], [33, 92]]);
+L.tileLayer("https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png", {
+  maxZoom: 18, subdomains: "abcd",
+  attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> &copy; <a href="https://carto.com/">CARTO</a>',
+}).addTo(map);
+const storeLayer = L.layerGroup().addTo(map), flowLayer = L.layerGroup().addTo(map);
+const markers = new Map();
+let fitted = null, snap = null, fetchedAt = 0;
+
+function colour(s) {
+  if (s.t === 0 || s.a === 0) return "#55606c";
+  const f = s.a / s.t;
+  return f > 0.5 ? "#2fbf71" : f > 0.15 ? "#f2b134" : "#ef5350";
+}
+function el(tag, text, cls) { const e = document.createElement(tag); if (text !== undefined) e.textContent = text; if (cls) e.className = cls; return e; }
+function row(cells) { const tr = el("tr"); for (const [text, cls] of cells) tr.appendChild(el("td", text, cls)); return tr; }
+function eta(seconds) {
+  if (seconds <= 0) return "sold out";
+  const m = Math.floor(seconds / 60), s = Math.round(seconds % 60);
+  return m ? `${m}m ${String(s).padStart(2, "0")}s` : `${s}s`;
+}
+function fill(table, rows, emptyText) {
+  table.replaceChildren(...(rows.length ? rows : [row([[emptyText, "empty"]])]));
+}
+
+function popup(s) {
+  const d = el("div");
+  d.appendChild(el("b", s.id));
+  d.appendChild(el("div", `${s.city}`));
+  d.appendChild(el("div", `${fmt.format(s.a)} of ${fmt.format(s.t)} units left`));
+  d.appendChild(el("div", `${s.r} units/min · ${s.out} items sold out`));
+  return d;
+}
+
+function drawStores(stores) {
+  const seen = new Set();
+  for (const s of stores) {
+    seen.add(s.id);
+    const radius = 4 + Math.min(14, Math.sqrt(s.t) / 3);
+    let m = markers.get(s.id);
+    if (!m) {
+      m = { dot: L.circleMarker([s.lat, s.lng], { weight: 1, fillOpacity: 0.85 }).addTo(storeLayer),
+            ring: L.circleMarker([s.lat, s.lng], { fill: false, weight: 2, opacity: 0 }).addTo(storeLayer) };
+      markers.set(s.id, m);
+    }
+    const c = colour(s);
+    m.dot.setStyle({ color: c, fillColor: c }).setRadius(radius);
+    m.dot.bindPopup(() => popup(s));
+    m.ring.setRadius(radius + 3 + Math.min(10, s.r / 2)).setStyle({ color: c, opacity: s.r > 0 ? 0.55 : 0 });
+  }
+  for (const [id, m] of markers) if (!seen.has(id)) { storeLayer.removeLayer(m.dot); storeLayer.removeLayer(m.ring); markers.delete(id); }
+}
+
+function drawFlows(transfers, byId) {
+  flowLayer.clearLayers();
+  for (const t of transfers) {
+    const a = byId.get(t.from), b = byId.get(t.to);
+    if (!a || !b) continue;
+    L.polyline([[a.lat, a.lng], [b.lat, b.lng]], { color: "#4aa3ff", weight: 2, dashArray: "5 5", opacity: 0.9 })
+      .bindTooltip(`${t.qty} × ${t.product_id}: ${t.from} → ${t.to}`).addTo(flowLayer);
+  }
+}
+
+function render() {
+  if (!snap) return;
+  const age = (Date.now() / 1000) - snap.at;
+  const tot = snap.totals;
+  $("sale").textContent = `sale "${snap.sale}": ${fmt.format(tot.stores)} stores, ${fmt.format(tot.items)} items`;
+  $("k-rate").textContent = fmt.format(Math.round(tot.units_per_s * 60));
+  $("k-left").textContent = `${fmt.format(tot.units_left)} / ${fmt.format(tot.units_total)}`;
+  $("k-out").textContent = fmt.format(tot.items_sold_out);
+  $("k-soon").textContent = fmt.format(snap.selling_out_soon);
+  const inv = snap.invariant;
+  if (inv) {
+    $("k-over").textContent = fmt.format(inv.out_of_range);
+    $("guard").classList.toggle("alarm", inv.out_of_range > 0);
+    $("guard-note").textContent = `Oversold: stock rows with available below 0 or above total, counted by inventory in Postgres every 15 s (last check ${Math.max(0, Math.round(Date.now() / 1000 - inv.at))} s ago, ${fmt.format(inv.rows)} rows). Everything else on this page comes from Redis.`;
+  }
+  // Countdowns keep ticking between snapshots.
+  fill($("hot"), snap.hot.map((h) => {
+    const left = h.sells_out_in_s - age;
+    return row([[h.store_id, "id"], [h.product_id, "id"], [`${h.available} left`, "num"], [`${h.per_min}/min`, "num"],
+                [eta(left), "num " + (left < 120 ? "eta-bad" : left < 300 ? "eta-warn" : "")]]);
+  }), "Nothing is selling out in the next 10 minutes.");
+  fill($("transfers"), snap.transfers.map((t) => row([[`${t.qty} ×`, "num"], [t.product_id, "id"], [t.from, "id"], ["→"], [t.to, "id"], [`${t.km} km`, "num"]])),
+       "No transfers needed.");
+  fill($("restock"), snap.restock.map((r) => row([[r.store_id, "id"], [r.product_id, "id"], [`+${r.qty}`, "num"], [eta(r.sells_out_in_s - age), "num"]])),
+       "None.");
+  $("status").textContent = `updated ${Math.max(0, Math.round(age))} s ago`;
+}
+
+async function poll() {
+  try {
+    const res = await fetch("/api/v1/live", { cache: "no-store" });
+    if (res.status === 404) { $("status").textContent = "no sale yet: run one and the map fills in"; return; }
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const next = await res.json();
+    if (!snap || next.at !== snap.at) {
+      snap = next; fetchedAt = Date.now();
+      drawStores(snap.stores);
+      drawFlows(snap.transfers, new Map(snap.stores.map((s) => [s.id, s])));
+      if (fitted !== snap.sale && snap.stores.length) {
+        fitted = snap.sale;
+        map.fitBounds(L.latLngBounds(snap.stores.map((s) => [s.lat, s.lng])).pad(0.1));
+      }
+    }
+  } catch (err) {
+    $("status").textContent = `can't reach the server (${err.message}); retrying`;
+  }
+}
+poll();
+setInterval(poll, 2000);
+setInterval(render, 1000);
+</script>
+</body>
+</html>

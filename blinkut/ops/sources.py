@@ -97,6 +97,11 @@ class PrometheusSource(metaclass=Singleton):
             "query": query, "start": start.timestamp(), "end": end.timestamp(), "step": step_s})
         return body["data"]["result"]
 
+    async def rules(self) -> list[dict]:
+        """Alerting rule groups, each rule with its current alerts."""
+        body = await self.http.get_json(f"{settings.prometheus_url}/api/v1/rules", {"type": "alert"})
+        return body["data"]["groups"]
+
     @staticmethod
     def scalar(result: list[dict], default: float = 0.0) -> float:
         if not result:

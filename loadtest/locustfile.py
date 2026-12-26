@@ -32,6 +32,8 @@ from locust.contrib.fasthttp import FastHttpUser
 from locust.stats import StatsEntry
 
 STOCK = int(os.environ.get("STOCK", 500))
+# CheckoutBuyer: ask to be moved to the nearest store when the item is sold out at the chosen one.
+NEAREST = os.environ.get("NEAREST", "") == "1"
 STORE_ID = os.environ.get("STORE_ID", "store_1")
 PRODUCT_ID = os.environ.get("PRODUCT_ID", f"flash_{uuid.uuid4().hex[:6]}")
 OUTCOME = "OUTCOME"  # marker entries for reserve results; excluded from latency and throughput
@@ -217,11 +219,14 @@ class CheckoutBuyer(FastHttpUser):
     @task
     def buy(self):
         item = {"store_id": random.choice(_wide["stores"]), "product_id": random.choice(_wide["products"]), "qty": 1}
+        if NEAREST:
+            item["nearest_if_sold_out"] = True
         with self.client.post("/api/cart/reserve", headers=self.headers, json=item, name="POST reserve",
                               catch_response=True) as r:
             if r.status_code == 201:
-                _outcome("reserve 201")
-                reservation_id = r.json()["reservation_id"]
+                body = r.json()
+                _outcome("reserve 201 (nearby store)" if body.get("instead_of") else "reserve 201")
+                reservation_id = body["reservation_id"]
             else:
                 if r.status_code in (409, 429):
                     r.success()

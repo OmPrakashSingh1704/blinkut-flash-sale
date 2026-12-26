@@ -75,6 +75,28 @@ CloudFront sits in front: TLS ends at the edge (Mumbai for users in India), and 
 
 SSH is not open to the internet. It goes through an EC2 Instance Connect Endpoint, which tunnels over HTTPS with your AWS credentials, so it works from any network: `SSH_PROXY="aws ec2-instance-connect open-tunnel --instance-id <id>" bash deploy/aws_deploy.sh <ip>`.
 
+### Kubernetes (Helm, with autoscaling)
+
+`deploy/helm/blinkut` runs the same image on Kubernetes:
+- One Deployment and Service per service, with health probes and a PodDisruptionBudget.
+- Migrations in an init container; safe across many pods because `tools.migrate` holds an advisory lock.
+- Generated secrets, kept across upgrades.
+- An optional ingress, plus single-replica Postgres and Redis for trying it out (point `databaseUrl` / `redisUrl` at managed ones in production).
+- **HorizontalPodAutoscalers** for gateway, catalog, inventory, checkout and notifier, on CPU. They scale up fast (double, or 4 pods, every 15 s) and down slowly (5 minutes), because a flash sale arrives in seconds and comes in waves.
+
+```bash
+docker build -t <registry>/blinkut-app:1.0 . && docker push <registry>/blinkut-app:1.0
+helm install sale deploy/helm/blinkut --set image.repository=<registry>/blinkut-app --set image.tag=1.0
+kubectl get pods,hpa -l app.kubernetes.io/instance=sale
+```
+
+Checked on a local k3s cluster (Kubernetes 1.31):
+- `helm lint` passes, and kubeconform finds all 29 objects valid.
+- All 12 pods started, and `scripts/system_check.py` passed 6/6 against the cluster.
+- Under load from a pod inside the cluster, the gateway's autoscaler went from 2 to 3, then 7, then 10 pods (its maximum) within 45 s.
+
+The live deployment stays on the EC2 servers above.
+
 ## Test logins
 
 There are no fixed accounts. Create users and stock in one call (needs `EVAL_ENABLED=1`):
@@ -101,11 +123,13 @@ curl -X POST https://d2g91dbyo2ja5t.cloudfront.net/api/cart/reserve -H "Authoriz
 | Method | Path | Notes |
 |---|---|---|
 | GET | `/api/stores/:storeId/products` | `?limit=50&cursor=` paginated; cached |
-| POST | `/api/cart/reserve` | `{"store_id","product_id","qty"}` → 201 `{"reservation_id"}`; 409 sold out; 429 + `Retry-After` |
+| POST | `/api/cart/reserve` | `{"store_id","product_id","qty"}` → 201 `{"reservation_id"}`; 409 sold out (with `alternatives`: the nearest stores that still have it); 429 + `Retry-After`. Optional `"nearest_if_sold_out": true` reserves at the nearest store with stock instead |
 | POST | `/api/checkout` | `{"reservation_id"}` + `Idempotency-Key` header → order |
 | POST | `/api/payments/webhook` | signed with `X-Signature` |
 | GET | `/api/orders/:id` | `CONFIRMED` once paid |
 | POST | `/api/eval/setup` | test hook, only with `EVAL_ENABLED=1` |
+| GET | `/api/v1/live` | the live sale: stock per store, sell-out forecast, suggested transfers and restocks (public, read-only) |
+| GET | `/warroom` | the war room: a live map of the sale ([live](https://d2g91dbyo2ja5t.cloudfront.net/warroom)) |
 
 **Versioning.** Every route is served at `/api/v1/...` and at `/api/...`; the unversioned paths are kept because the contract fixes them, and they mean v1. Every response carries `API-Version: 1`. A client can send `API-Version` to ask for a version; one we don't serve gets 400 `UNSUPPORTED_API_VERSION`. A breaking change would add `/api/v2` alongside v1.
 
@@ -159,7 +183,10 @@ These ran on one 2-vCPU `t3.small` behind CloudFront, with load generated from A
 | M7 Dashboard, ops copilot / MCP server | Done: Grafana dashboard; MCP server with `explain_errors`, `service_health`, `query_metrics`, `search_logs`, `trace_request`, `order_timeline`. [`docs/observability.md`](docs/observability.md) |
 | G1 Chaos test | Done: `scripts/chaos_check.py` stops inventory mid-sale; runs in CI, and passed on the live deployment (60 s outage, **0 oversell**, every order settled, copilot named inventory as the cause) |
 | G2 Dead-letter queue and replay tool | Done (`tools.dlq`, `tools.replay_stream`) |
-| Bonus | Not started |
+| Alerts | Done: 11 Prometheus rules (`ops/alerts.yml`, including a Postgres oversell check every 15 s), shown in Grafana and through the copilot's `firing_alerts`. [`docs/observability.md`](docs/observability.md#alerts) |
+| Bonus: nearest store | Done, as "never lose a sale": a sold-out 409 lists the nearest stores that have the item (Redis GEO), and `nearest_if_sold_out` reserves there instead |
+| Bonus: restock from sales velocity | Done: per-item velocity over the last minute, sell-out forecast, transfers between nearby stores first, restock for the rest; on the war room (`/warroom`), in Grafana and as an alert. Redis only |
+| Bonus: Kubernetes / Helm | Done: `deploy/helm/blinkut` with autoscaling; installed and checked on k3s |
 
 ## AI usage log
 
@@ -174,6 +201,7 @@ I used an AI coding assistant (Claude Code) throughout, as a pair programmer: it
 | Performance | Ran the load tests, profiled (py-spy, pprof) and proposed fixes; each fix in `docs/load-test.md` came from a measurement | Set the targets (7k, then 30k requests/s), chose which fixes to apply, asked for gzip, connection reuse and the brief's multi-store scenario |
 | Observability | Built the dashboard, the ops copilot (MCP server) and the chaos test | Asked for a hoverable request-rate graph and CloudFront's numbers in Grafana |
 | Scaling checkout | Profiled checkout (py-spy, Postgres wait events); split the stack across servers; wrote the single-statement SQL, the combined Lua gate and the deploy changes; ran each load test | Asked for the checkout profile, a multi-stage image built once, a second app server, the instance types, the payment mock on the edge, uuid7 ids, TTL jitter, parallel builds; set the list of cuts (one statement per step, half the Redis calls, `hiredis`, orjson) |
+| Alerts, Kubernetes, live sale | Wrote the alert rules, the Helm chart, the sold-out fallback, the forecast and rebalancing, and the war-room page; ran the chart on a local k3s cluster | Approved alerts and the Helm chart; turned down the plain nearest-store and restock endpoints as too ordinary and chose the war room, the forecast with rebalancing, and "never lose a sale"; decided the war room reads Redis only |
 | Bugs it found by testing | Missing `raise_for_status` breaking refunds (chaos test), a broken Vector config, double-counted errors in the copilot; later Redis filling with stream entries, catalog batch deadlocks, Postgres not restarting after a resize, a keep-alive race | — |
 
 Every result quoted in this repository was measured, not estimated; the commands to reproduce them are in `docs/load-test.md`.

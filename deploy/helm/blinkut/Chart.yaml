@@ -1,0 +1,7 @@
+apiVersion: v2
+name: blinkut
+description: Blinkut flash sale on Kubernetes - gateway, catalog, inventory, checkout, notifier and the payment mock, with autoscaling.
+type: application
+version: 0.1.0
+appVersion: "1.0.0"
+keywords: [flash-sale, inventory, saga, outbox]

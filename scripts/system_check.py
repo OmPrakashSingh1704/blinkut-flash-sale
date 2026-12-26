@@ -116,8 +116,28 @@ class SystemCheck:
         codes = [r.status_code for r in responses]
         expect(codes.count(201) == 5, f"expected exactly 5 reservations, got {codes.count(201)}")
         expect(set(codes) <= {201, 409}, f"unexpected statuses {sorted(set(codes))}")
+        sold_out = next(r.json() for r in responses if r.status_code == 409)
+        expect(isinstance(sold_out.get("alternatives"), list), f"409 without alternatives: {sold_out}")
         expect(await self.wait_available(product, 0) == 0, "catalog never showed 0 available")
         return "40 buyers, 5 units: 5 reserved, 35 sold out; catalog read model caught up"
+
+    async def check_live_sale(self):
+        """The war room's data (rebuilt every 3 s from Redis) and its page."""
+        deadline, snap = time.monotonic() + 15, None
+        while time.monotonic() < deadline:
+            r = await self.http.get("/api/v1/live")
+            if r.status_code == 200:
+                snap = r.json()
+                if any(s["id"] == STORE for s in snap.get("stores", [])):
+                    break
+            await asyncio.sleep(1)
+        expect(snap is not None, "GET /api/v1/live never returned a snapshot")
+        for key in ("totals", "stores", "hot", "transfers", "restock"):
+            expect(key in snap, f"snapshot without {key}")
+        page = await self.http.get("/warroom")
+        expect(page.status_code == 200 and "war room" in page.text, f"/warroom returned {page.status_code}")
+        return (f"sale {snap['sale']!r}: {snap['totals']['stores']} stores, {snap['totals']['units_left']} units left; "
+                "war room page served")
 
     async def check_cache(self):
         await self.http.get(f"/api/stores/{STORE}/products")
@@ -219,7 +239,7 @@ class SystemCheck:
     # ---- runner ---------------------------------------------------------------
 
     async def run(self) -> bool:
-        checks = [self.check_health_and_versioning, self.check_zero_oversell, self.check_cache,
+        checks = [self.check_health_and_versioning, self.check_zero_oversell, self.check_live_sale, self.check_cache,
                   self.check_checkout_saga, self.check_failed_payment_compensates, self.check_webhooks]
         if self.fast:
             checks += [self.check_rate_limit, self.check_waiting_room, self.check_payment_timeout,

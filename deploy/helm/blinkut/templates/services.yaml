@@ -1,0 +1,145 @@
+{{- $root := . }}
+{{- range $name, $svc := .Values.services }}
+{{- if ne (toString $svc.enabled) "false" }}
+{{- $full := printf "%s-%s" (include "blinkut.fullname" $root) $name }}
+{{- $usesDb := ne (toString $svc.usesDb) "false" }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $full }}
+  labels: {{- include "blinkut.labels" $root | nindent 4 }}
+    app.kubernetes.io/name: {{ $name }}
+spec:
+  {{- if not $svc.autoscaling.enabled }}
+  replicas: {{ $svc.replicas | default 1 }}
+  {{- end }}
+  selector:
+    matchLabels: {app.kubernetes.io/instance: {{ $root.Release.Name }}, app.kubernetes.io/name: {{ $name }}}
+  template:
+    metadata:
+      labels: {{- include "blinkut.labels" $root | nindent 8 }}
+        app.kubernetes.io/name: {{ $name }}
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: {{ $svc.port | quote }}
+        prometheus.io/path: /metrics
+        checksum/config: {{ include (print $root.Template.BasePath "/config.yaml") $root | sha256sum }}
+    spec:
+      securityContext: {runAsNonRoot: true, runAsUser: 10001, fsGroup: 10001}
+      # Spread pods over nodes, so one node going away doesn't take a whole service.
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels: {app.kubernetes.io/instance: {{ $root.Release.Name }}, app.kubernetes.io/name: {{ $name }}}
+      {{- if $usesDb }}
+      # Migrations before the service starts. Safe from many pods at once: tools.migrate
+      # holds a Postgres advisory lock, and each migration runs once.
+      initContainers:
+        - name: migrate
+          image: "{{ $root.Values.image.repository }}:{{ $root.Values.image.tag }}"
+          imagePullPolicy: {{ $root.Values.image.pullPolicy }}
+          command: ["python", "-m", "tools.migrate"]
+          envFrom:
+            - configMapRef: {name: {{ include "blinkut.fullname" $root }}-config}
+            - secretRef: {name: {{ include "blinkut.secretName" $root }}}
+      {{- end }}
+      terminationGracePeriodSeconds: 30
+      containers:
+        - name: {{ $name }}
+          image: "{{ $root.Values.image.repository }}:{{ $root.Values.image.tag }}"
+          imagePullPolicy: {{ $root.Values.image.pullPolicy }}
+          {{- if $svc.command }}
+          command: {{ toJson $svc.command }}
+          {{- else }}
+          command: ["uvicorn", {{ $svc.module | quote }}, "--host", "0.0.0.0", "--port", {{ $svc.port | quote }},
+                    "--no-access-log", "--timeout-keep-alive", "75"]
+          {{- end }}
+          env:
+            - {name: SERVICE_NAME, value: {{ $name | quote }}}
+          envFrom:
+            - configMapRef: {name: {{ include "blinkut.fullname" $root }}-config}
+            - secretRef: {name: {{ include "blinkut.secretName" $root }}}
+          ports:
+            - {name: http, containerPort: {{ $svc.port }}}
+          {{- if ne (toString $svc.http) "false" }}
+          readinessProbe:
+            httpGet: {path: /healthz, port: http}
+            periodSeconds: 5
+            failureThreshold: 2
+          livenessProbe:
+            httpGet: {path: /healthz, port: http}
+            periodSeconds: 10
+            failureThreshold: 6
+          {{- else }}
+          readinessProbe: {tcpSocket: {port: http}, periodSeconds: 5}
+          livenessProbe: {tcpSocket: {port: http}, periodSeconds: 10, failureThreshold: 6}
+          {{- end }}
+          # Let the load balancer stop sending before the process stops.
+          lifecycle:
+            preStop: {sleep: {seconds: 5}}
+          resources: {{- toYaml $svc.resources | nindent 12 }}
+          securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+          volumeMounts: [{name: tmp, mountPath: /tmp}]
+      volumes: [{name: tmp, emptyDir: {}}]
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $full }}
+  labels: {{- include "blinkut.labels" $root | nindent 4 }}
+    app.kubernetes.io/name: {{ $name }}
+spec:
+  {{- if and (eq $name "gateway") $root.Values.gatewayNodePort }}
+  type: NodePort
+  {{- end }}
+  selector: {app.kubernetes.io/instance: {{ $root.Release.Name }}, app.kubernetes.io/name: {{ $name }}}
+  ports:
+    - name: http
+      port: {{ $svc.port }}
+      targetPort: http
+      {{- if and (eq $name "gateway") $root.Values.gatewayNodePort }}
+      nodePort: {{ $root.Values.gatewayNodePort }}
+      {{- end }}
+---
+{{- if $svc.autoscaling.enabled }}
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: {{ $full }}
+  labels: {{- include "blinkut.labels" $root | nindent 4 }}
+spec:
+  scaleTargetRef: {apiVersion: apps/v1, kind: Deployment, name: {{ $full }}}
+  minReplicas: {{ $svc.autoscaling.minReplicas }}
+  maxReplicas: {{ $svc.autoscaling.maxReplicas }}
+  metrics:
+    - type: Resource
+      resource: {name: cpu, target: {type: Utilization, averageUtilization: {{ $svc.autoscaling.cpu }}}}
+  behavior:
+    scaleUp:
+      stabilizationWindowSeconds: 0
+      selectPolicy: Max
+      policies:
+        - {type: Percent, value: {{ $root.Values.scaling.upPercent }}, periodSeconds: {{ $root.Values.scaling.upPeriodSeconds }}}
+        - {type: Pods, value: {{ $root.Values.scaling.upPods }}, periodSeconds: {{ $root.Values.scaling.upPeriodSeconds }}}
+    scaleDown:
+      stabilizationWindowSeconds: {{ $root.Values.scaling.downStabilizationSeconds }}
+      policies:
+        - {type: Percent, value: 50, periodSeconds: 60}
+---
+{{- end }}
+{{- if or $svc.autoscaling.enabled (gt (int ($svc.replicas | default 1)) 1) }}
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ $full }}
+  labels: {{- include "blinkut.labels" $root | nindent 4 }}
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels: {app.kubernetes.io/instance: {{ $root.Release.Name }}, app.kubernetes.io/name: {{ $name }}}
+---
+{{- end }}
+{{- end }}
+{{- end }}

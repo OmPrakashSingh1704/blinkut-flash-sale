@@ -76,6 +76,23 @@ async def service_health(at: str = "now", timezone: str | None = None) -> Health
 
 @mcp.tool()
 @clear_errors
+async def firing_alerts() -> dict:
+    """Alerts firing right now (rules in ops/alerts.yml), most severe first, each with its
+    summary and suggested action. Start here when asked "is anything wrong?"."""
+    rules = await prometheus.rules()
+    order = {"critical": 0, "warning": 1, "info": 2}
+    firing = [{"alert": a["labels"].get("alertname"), "severity": a["labels"].get("severity", ""),
+               "since": a.get("activeAt"), "labels": {k: v for k, v in a["labels"].items()
+                                                       if k not in ("alertname", "severity")},
+               "summary": a.get("annotations", {}).get("summary"), "action": a.get("annotations", {}).get("action")}
+              for group in rules for rule in group.get("rules", []) for a in rule.get("alerts", [])
+              if a.get("state") == "firing"]
+    firing.sort(key=lambda a: order.get(a["severity"], 9))
+    return {"firing": firing, "rules": sum(len(g.get("rules", [])) for g in rules)}
+
+
+@mcp.tool()
+@clear_errors
 async def query_metrics(promql: str, start: str | None = None, end: str = "now", step_seconds: int = 30,
                         timezone: str | None = None) -> dict:
     """Run a PromQL query. Without `start` it is an instant query at `end`; with
@@ -83,7 +100,8 @@ async def query_metrics(promql: str, start: str | None = None, end: str = "now",
     (service, route, status), upstream_request_duration_seconds (service, target,
     outcome), inventory_reservations_total, checkout_orders_total (status, reason),
     gateway_shed_total, catalog_page_cache_total, outbox_published_total,
-    events_consumed_total, up."""
+    events_consumed_total, inventory_stock_rows_out_of_range, live_items_selling_out_soon,
+    gateway_sold_out_fallback_total, redis_memory_bytes, stream_consumer_lag, up, ALERTS."""
     end_t = time_parser.parse(end, timezone)
     if start is None:
         return {"type": "instant", "at": time_parser.local(end_t, timezone),

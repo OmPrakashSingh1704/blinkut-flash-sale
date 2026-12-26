@@ -9,9 +9,10 @@ from ..common.config import settings  # noqa: E402
 from ..common.http import create_app  # noqa: E402
 from ..common.metrics import metrics  # noqa: E402
 from .schemas import Product, ProductPage, ProductUpsert  # noqa: E402
+from .live import live_board  # noqa: E402
 from .service import catalog_projector, catalog_service as service  # noqa: E402
 
-app = create_app("Blinkut catalog service", background=[catalog_projector.run])
+app = create_app("Blinkut catalog service", background=[catalog_projector.run, live_board.run])
 
 
 @app.get("/stores/{store_id}/products", response_model=ProductPage)

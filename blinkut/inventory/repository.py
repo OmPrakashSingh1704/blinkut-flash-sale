@@ -30,6 +30,14 @@ class InventoryRepository(metaclass=Singleton):
         )
         return StockLevel(**row)
 
+    async def check_stock(self, conn) -> tuple[int, int]:
+        """(rows with available outside 0..total, all rows). The CHECK constraint should
+        keep the first at 0: this is an independent check of that, for the oversell alert."""
+        row = await conn.fetchrow(
+            "SELECT count(*) FILTER (WHERE available < 0 OR available > total) AS bad, count(*) AS n "
+            "FROM inventory.stock")
+        return row["bad"], row["n"]
+
     async def item_exists(self, conn: asyncpg.Connection, store_id: str, product_id: str) -> bool:
         return bool(await conn.fetchval("SELECT 1 FROM inventory.stock WHERE store_id = $1 AND product_id = $2",
                                         store_id, product_id))

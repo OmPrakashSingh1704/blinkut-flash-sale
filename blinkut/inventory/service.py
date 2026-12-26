@@ -2,14 +2,18 @@
 and product; every stock change publishes an event through the outbox."""
 
 import asyncio
+import time
 
 import asyncpg
+import orjson
 
+from ..common import live
 from ..common.config import settings
 from ..common.db import db
 from ..common.events import INVENTORY_STREAM, make_event
 from ..common.http import HttpError
 from ..common.ids import new_id
+from ..common.jitter import jitter
 from ..common.log import log
 from ..common.metrics import metrics
 from ..common.outbox import outbox
@@ -143,6 +147,25 @@ class InventoryService(metaclass=Singleton):
             except Exception as err:
                 log.warning("expiry sweep failed", error=str(err))
             await asyncio.sleep(settings.sweep_interval_s)
+
+    INVARIANT_EVERY_S = 15
+
+    async def run_invariant_check(self) -> None:
+        """Every 15 s: are any stock rows out of range (an oversell)? Sets a metric for the
+        alert and publishes the result for the war room (live:invariant in Redis)."""
+        while True:
+            try:
+                bad, rows = await repo.check_stock(db.pool)
+                metrics.stock_out_of_range.set(bad)
+                await redis.client.set(live.INVARIANT, orjson.dumps(
+                    {"out_of_range": bad, "rows": rows, "at": round(time.time(), 3)}), ex=120)
+                if bad:
+                    log.error("stock rows out of range", rows=bad)
+            except asyncio.CancelledError:
+                raise
+            except Exception as err:
+                log.warning("stock check failed", error=str(err))
+            await asyncio.sleep(jitter(self.INVARIANT_EVERY_S))
 
     async def seed(self, store_id: str, product_id: str, stock: int) -> StockLevel:
         """Test hook: set the stock for one item and void its open holds."""

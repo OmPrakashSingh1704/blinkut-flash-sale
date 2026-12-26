@@ -134,6 +134,30 @@
         "title": "EvalUser",
         "type": "object"
       },
+      "NearbyStore": {
+        "properties": {
+          "available": {
+            "description": "Units the store had a moment ago (the reserve decides)",
+            "title": "Available",
+            "type": "integer"
+          },
+          "distance_km": {
+            "title": "Distance Km",
+            "type": "number"
+          },
+          "store_id": {
+            "title": "Store Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "store_id",
+          "distance_km",
+          "available"
+        ],
+        "title": "NearbyStore",
+        "type": "object"
+      },
       "Order": {
         "properties": {
           "amount": {
@@ -295,6 +319,12 @@
       },
       "ReserveRequest": {
         "properties": {
+          "nearest_if_sold_out": {
+            "default": false,
+            "description": "If the item has sold out at this store, reserve it at the nearest store that still has it (the response says which). Off by default.",
+            "title": "Nearest If Sold Out",
+            "type": "boolean"
+          },
           "product_id": {
             "maxLength": 100,
             "minLength": 1,
@@ -324,11 +354,35 @@
       },
       "ReserveResponse": {
         "properties": {
+          "distance_km": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Only then: how far the new store is",
+            "title": "Distance Km"
+          },
           "expires_at": {
             "description": "The hold is released automatically after this",
             "format": "date-time",
             "title": "Expires At",
             "type": "string"
+          },
+          "instead_of": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Only then: the store that had sold out",
+            "title": "Instead Of"
           },
           "qty": {
             "title": "Qty",
@@ -337,6 +391,18 @@
           "reservation_id": {
             "title": "Reservation Id",
             "type": "string"
+          },
+          "store_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Only when nearest_if_sold_out moved the hold: the store it is at",
+            "title": "Store Id"
           }
         },
         "required": [
@@ -345,6 +411,43 @@
           "qty"
         ],
         "title": "ReserveResponse",
+        "type": "object"
+      },
+      "SoldOutResponse": {
+        "description": "409 SOLD_OUT. Lists the nearest stores that still have the item (empty if none).",
+        "properties": {
+          "alternatives": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/NearbyStore"
+            },
+            "title": "Alternatives",
+            "type": "array"
+          },
+          "error": {
+            "description": "Machine-readable code, e.g. SOLD_OUT",
+            "examples": [
+              "SOLD_OUT"
+            ],
+            "title": "Error",
+            "type": "string"
+          },
+          "message": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Message"
+          }
+        },
+        "required": [
+          "error"
+        ],
+        "title": "SoldOutResponse",
         "type": "object"
       },
       "WebhookAck": {
@@ -457,11 +560,11 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
+                  "$ref": "#/components/schemas/SoldOutResponse"
                 }
               }
             },
-            "description": "Not enough stock left (SOLD_OUT)"
+            "description": "Not enough stock left (SOLD_OUT), with the nearest stores that still have it"
           },
           "429": {
             "content": {
@@ -796,6 +899,102 @@
           }
         },
         "summary": "Test hook: seed stock and create users",
+        "tags": [
+          "v1 (unversioned alias, kept for the contract)"
+        ]
+      }
+    },
+    "/api/live": {
+      "get": {
+        "description": "One Redis read: the snapshot the catalog rebuilds every 3 seconds. Public and\nread-only, like the product pages.",
+        "operationId": "live_sale_api_live_get",
+        "parameters": [
+          {
+            "description": "Optional. Ask for a specific API version; only 1 is served.",
+            "in": "header",
+            "name": "API-Version",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Optional. Ask for a specific API version; only 1 is served.",
+              "title": "Api-Version"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Invalid input (BAD_REQUEST) or unsupported API-Version (UNSUPPORTED_API_VERSION)"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "No sale has started yet (NO_SALE)"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Rate limited (TOO_MANY_REQUESTS) or overloaded (OVERLOADED)",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before retrying",
+                "schema": {
+                  "type": "integer"
+                }
+              }
+            }
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "A downstream service is unavailable",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before retrying",
+                "schema": {
+                  "type": "integer"
+                }
+              }
+            }
+          }
+        },
+        "summary": "The live sale, for the war room: stock per store, sell-out forecast, suggested transfers",
         "tags": [
           "v1 (unversioned alias, kept for the contract)"
         ]
@@ -1291,11 +1490,11 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
+                  "$ref": "#/components/schemas/SoldOutResponse"
                 }
               }
             },
-            "description": "Not enough stock left (SOLD_OUT)"
+            "description": "Not enough stock left (SOLD_OUT), with the nearest stores that still have it"
           },
           "429": {
             "content": {
@@ -1630,6 +1829,102 @@
           }
         },
         "summary": "Test hook: seed stock and create users",
+        "tags": [
+          "v1"
+        ]
+      }
+    },
+    "/api/v1/live": {
+      "get": {
+        "description": "One Redis read: the snapshot the catalog rebuilds every 3 seconds. Public and\nread-only, like the product pages.",
+        "operationId": "live_sale_api_v1_live_get",
+        "parameters": [
+          {
+            "description": "Optional. Ask for a specific API version; only 1 is served.",
+            "in": "header",
+            "name": "API-Version",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Optional. Ask for a specific API version; only 1 is served.",
+              "title": "Api-Version"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Invalid input (BAD_REQUEST) or unsupported API-Version (UNSUPPORTED_API_VERSION)"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "No sale has started yet (NO_SALE)"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Rate limited (TOO_MANY_REQUESTS) or overloaded (OVERLOADED)",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before retrying",
+                "schema": {
+                  "type": "integer"
+                }
+              }
+            }
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "A downstream service is unavailable",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before retrying",
+                "schema": {
+                  "type": "integer"
+                }
+              }
+            }
+          }
+        },
+        "summary": "The live sale, for the war room: stock per store, sell-out forecast, suggested transfers",
         "tags": [
           "v1"
         ]

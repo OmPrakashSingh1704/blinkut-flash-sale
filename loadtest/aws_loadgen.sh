@@ -84,7 +84,7 @@ run() {
   for id in "${ids[@]}"; do
     local cmds=""
     for p in $(seq 0 $((PROCS - 1))); do
-      cmds+="TOKENS_FILE=seed.json TOKEN_OFFSET=$((w * per)) TOKEN_COUNT=$per STOCK=$stock RESULT_FILE=result_$w.json "
+      cmds+="TOKENS_FILE=seed.json TOKEN_OFFSET=$((w * per)) TOKEN_COUNT=$per STOCK=$stock NEAREST=${NEAREST:-} RESULT_FILE=result_$w.json "
       cmds+="nohup /opt/locust/bin/locust -f locustfile.py ${USER_CLASS:-Buyer} --headless -u $per -r $(( spawn / workers + 1 )) -t $duration "
       cmds+="--host $HOST --only-summary --stop-timeout 10 > run_$w.log 2>&1 & "
       w=$((w + 1))
