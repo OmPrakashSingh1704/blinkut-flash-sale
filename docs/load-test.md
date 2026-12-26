@@ -1,0 +1,63 @@
+# Load test results (M6)
+
+Run on 26 Dec 2026 against the live deployment, `https://13-55-167-159.sslip.io`.
+
+## Setup
+
+| | |
+|---|---|
+| System under test | One AWS `t3.small` (2 vCPU, 2 GB RAM + 2 GB swap) in `ap-southeast-2`, the whole stack from `docker-compose.prod.yml`: Caddy (TLS) → gateway → catalog / inventory / checkout / payment mock / notifier, Postgres 16, Redis 7 |
+| Load generator | A separate `c7i-flex.large` in the same region, so the numbers measure the system rather than the distance to it. Terminated after the runs. |
+| Tool | Locust, `loadtest/locustfile.py`. Each buyer gets a JWT from `/api/eval/setup`, tries to reserve one unit of the sale item until it gets one or it sells out, checks out what it got, then keeps browsing the store's product list. |
+| Client behaviour | Honours `Retry-After` on 429, and retries checkout with the same `Idempotency-Key`. |
+| Payment mock | Production settings: 10% of payments fail, 2% of webhooks never arrive, 10% are delivered twice, 0.5–3 s delay. |
+| Oversell check | `loadtest/verify_oversell.sql` against the database after in-flight payments settled. |
+
+Latency and throughput count real HTTP requests only. A 409 (sold out) or 429 (shed) is a correct answer and is not counted as an error.
+
+## Results
+
+| Run | Buyers | Requests/s | p50 | p95 | p99 | Error rate | Shed (429) | Units sold | Oversell |
+|---|---|---|---|---|---|---|---|---|---|
+| **Flash spike** | 2,000 (200/s ramp), 500 units, 2 min | 733 | 860 ms | **2.0 s** | 17 s | **0.00%** (0 of 88,116) | 81,199 | **500 / 500** | **0** |
+| **Sustained** | 300 (50/s ramp), 2 min | **368** | 630 ms | **790 ms** | 1.2 s | **0.00%** (0 of 44,145) | 1,086 | 239 (see below) | **0** |
+
+Database check after the flash spike:
+
+```
+stock 500 | available 0 | held 0 | sold 500 | released 69
+orders confirmed 500 | cancelled 69 | in flight 0 | oversell 0 | units balance: true
+```
+
+The 69 cancelled orders are the simulated payment failures and lost webhooks (about 12%). Each released its unit, which was sold again to a later buyer. In the sustained run each of the 300 buyers bought one unit; 61 payments failed or timed out, so 239 sold and the rest stayed available.
+
+**Reading the numbers.** The spike offers about 30 times what a 2-vCPU box can serve. Most of its 733 requests/s are quick 429s with `Retry-After`; the box itself serves about 350 requests/s, as the sustained run shows. p99 in the spike comes from the first seconds of the rush, when requests still wait in Caddy's queue before the gateway can shed them.
+
+## What the load test found, and the fixes
+
+Each run below is the same 2,000-buyer spike, on the same server.
+
+| # | Found | Fix | p95 after |
+|---|---|---|---|
+| 0 | First run: 123 requests/s at p95 4 s with only 200 buyers. A profile (`py-spy`) showed the gateway's HTTP client (`httpx`) as its main CPU cost: its pool scans every open connection per request, and it retries a failing optional import each call. | Service-to-service calls use one `aiohttp` session. 200 buyers: 323 requests/s at p95 1.1 s. | — |
+| 1 | p95 48 s and no request ever shed. The gateway ran out of CPU before its in-flight cap was reached, so requests just waited. | Caddy stamps each request's arrival time (`X-Request-Start`, overwriting any client value). The gateway answers 429 at once for anything that waited more than 500 ms (`SHED_QUEUE_MS`). | 46 s |
+| 2 | Still 46 s. The kernel had dropped 22,324 connections at the gateway's full accept queue; SYN retries (1, 3, 7, 15, 31 s) made the tail. | Caddy keeps a bounded pool of 128 keep-alive connections to the gateway, so extra requests wait in Caddy, already stamped, and get shed. | 1.2 s |
+| 3 | Only 191 of 500 units sold. Checkout was shed like any other request, so buyers holding stock were turned away and their holds expired. | Checkout and payment webhooks are never shed: only holders can check out, so that traffic is bounded by stock. Catalog reads and new reserves are shed first. | 2.0 s, 500 / 500 sold |
+
+Zero oversell held in every run, including the broken ones. It rests on the conditional `UPDATE` and the `CHECK (available >= 0)` constraint, not on any of the load protections.
+
+## What breaks first
+
+On this box, CPU: at the peak the gateway (about 80% of a core), the catalog (60%) and Caddy's TLS (25%) share 2 vCPUs, while inventory and Postgres stay under 35%. The hot stock row is not yet the limit. In order:
+
+1. **More cores or instances for the gateway and catalog.** They are stateless; run several behind Caddy. The rate limits and the waiting room are already shared through Redis.
+2. **Serve cached catalog pages at the edge,** so the read path skips Python entirely.
+3. **Then the hot stock row** for a single item at about 10x. Split its stock across several rows (buckets) and draw from them in turn.
+
+## Reproduce
+
+```bash
+STOCK=500 EVAL_USERS=2000 STORE_ID=spike locust -f loadtest/locustfile.py --headless \
+  -u 2000 -r 200 -t 2m --host https://<deployment>
+psql -v store=spike -v product=<product id printed by locust> -f loadtest/verify_oversell.sql
+```

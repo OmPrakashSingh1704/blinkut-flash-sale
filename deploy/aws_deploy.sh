@@ -5,7 +5,7 @@ set -euo pipefail
 IP="${1:?usage: aws_deploy.sh <public-ip>}"
 KEY_FILE="${KEY_FILE:-$HOME/.ssh/blinkut-aws.pem}"
 HOST="${IP//./-}.sslip.io"
-SSH=(ssh -i "$KEY_FILE" -o StrictHostKeyChecking=accept-new -o ConnectTimeout=10 "ubuntu@$IP")
+SSH=(ssh -i "$KEY_FILE" -o StrictHostKeyChecking=accept-new -o ConnectTimeout=20 ${SSH_PROXY:+-o "ProxyCommand=$SSH_PROXY"} "ubuntu@$IP")
 
 echo "== waiting for first-boot setup (Docker install) to finish"
 for _ in $(seq 1 60); do
