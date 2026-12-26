@@ -3,6 +3,17 @@
 #   /mcp*      ops copilot (MCP, bearer token)
 #   the rest   the API, through the gateway
 
+{
+	log default {
+		output stdout
+		format json
+		# Handler errors are left out: under load most are the in-flight cap doing its
+		# job (each logged with all its headers: ~7% of Caddy's CPU in a profile).
+		# Gateway metrics and the CDN's 5xx counts still show real upstream failures.
+		exclude http.log.error
+	}
+}
+
 # How every API request reaches the gateway.
 (to_gateway) {
 	header_up X-Forwarded-For {remote_host}

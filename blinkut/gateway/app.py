@@ -80,10 +80,13 @@ async def list_products(store_id: str, limit: int = Query(default=50, ge=1, le=s
         body = None  # Redis trouble: the catalog copes on its own
     if body:
         metrics.page_cache.labels("gateway", "HIT").inc()
-        return Response(body, media_type="application/json", headers={"x-catalog-cache": "HIT"})
+        return Response(body, media_type="application/json",
+                        headers={"x-catalog-cache": "HIT", "cache-control": PAGE_CACHE_CONTROL})
     metrics.page_cache.labels("gateway", "MISS").inc()
-    return await upstream.forward(settings.catalog_url, f"/stores/{quote(store_id, safe='')}/products",
-                                  params={"limit": limit, **({"cursor": cursor} if cursor else {})})
+    r = await upstream.forward(settings.catalog_url, f"/stores/{quote(store_id, safe='')}/products",
+                               params={"limit": limit, **({"cursor": cursor} if cursor else {})})
+    r.headers["cache-control"] = PAGE_CACHE_CONTROL if r.status_code == 200 else "no-store"
+    return r
 
 
 @v1.post("/cart/reserve", status_code=201, response_model=ReserveResponse, summary="Hold units of a product",
@@ -145,6 +148,11 @@ async def eval_setup(body: EvalSetupRequest):
 # Priority under overload: checkout and payment webhooks are never shed. Only buyers
 # already holding stock can check out (at most the stock size), and dropping them
 # lets holds expire unsold. Catalog reads and new reserves are shed first.
+# Public pages, fresh for a second. A CDN may keep serving the previous page while
+# it fetches the next (stale-while-revalidate) or while the origin is failing or
+# too slow (stale-if-error), so a busy origin never makes readers wait or fail.
+PAGE_CACHE_CONTROL = "public, max-age=1, stale-while-revalidate=10, stale-if-error=60"
+
 NEVER_SHED = frozenset(f"{prefix}/{path}" for prefix in ("/api/v1", "/api")
                        for path in ("checkout", "payments/webhook"))
 app = create_app("Blinkut Flash Sale API", internal_auth=False, use_db=False, description=DESCRIPTION,
