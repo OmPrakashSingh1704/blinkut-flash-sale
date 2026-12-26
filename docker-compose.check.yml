@@ -39,3 +39,6 @@ services:
     environment: *check-env
   notifier:
     environment: *check-env
+  ops:
+    environment:
+      OPS_TOKEN: check-ops-token-0123456789

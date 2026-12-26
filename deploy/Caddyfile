@@ -1,21 +1,40 @@
-# Public entry point: HTTPS with an automatic certificate, everything to the gateway.
+# Public entry point: HTTPS with an automatic certificate.
+#   /grafana*  dashboard (read-only for visitors)
+#   /mcp*      ops copilot (MCP, bearer token)
+#   the rest   the API, through the gateway
 {$SITE_ADDRESS} {
-	encode gzip
-	reverse_proxy gateway:3000 {
-		header_up X-Forwarded-For {remote_host}
-		# Arrival time, so the gateway can shed requests that queued too long.
-		header_up X-Request-Start "t={time.now.unix_ms}"
-		# A bounded pool of kept-alive connections to the gateway. Without it, a spike
-		# opens one connection per waiting client, overflows the gateway's accept queue,
-		# and the kernel's SYN retries push latency to tens of seconds. With it, extra
-		# requests wait here (cheaply, already time-stamped) and the gateway sheds any
-		# that waited too long.
-		transport http {
-			max_conns_per_host 128
-			keepalive 60s
-			keepalive_idle_conns 128
+	# Compress responses: zstd for clients that accept it, gzip otherwise. JSON pages
+	# shrink ~85% (a 50-product page: 2,992 -> 444 bytes). Sets Vary: Accept-Encoding.
+	encode zstd gzip {
+		minimum_length 512
+	}
+
+	handle /grafana* {
+		reverse_proxy grafana:3000
+	}
+
+	handle /mcp* {
+		reverse_proxy ops:3005
+	}
+
+	handle {
+		reverse_proxy gateway:3000 {
+			header_up X-Forwarded-For {remote_host}
+			# Arrival time, so the gateway can shed requests that queued too long.
+			header_up X-Request-Start "t={time.now.unix_ms}"
+			# A bounded pool of kept-alive connections to the gateway. Without it, a spike
+			# opens one connection per waiting client, overflows the gateway's accept queue,
+			# and the kernel's SYN retries push latency to tens of seconds. With it, extra
+			# requests wait here (cheaply, already time-stamped) and the gateway sheds any
+			# that waited too long.
+			transport http {
+				max_conns_per_host 128
+				keepalive 60s
+				keepalive_idle_conns 128
+			}
 		}
 	}
+
 	log {
 		output stdout
 		format json

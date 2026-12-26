@@ -15,9 +15,10 @@ done
 "${SSH[@]}" test -f .bootstrap-done || { echo "bootstrap never finished; check /var/log/cloud-init-output.log" >&2; exit 1; }
 
 echo "== deploying to https://$HOST"
-"${SSH[@]}" bash -s -- "$HOST" <<'REMOTE'
+"${SSH[@]}" bash -s -- "$HOST" "${PUBLIC_URL:-}" <<'REMOTE'
 set -euo pipefail
 HOST="$1"
+PUBLIC_URL="$2"
 cd ~/app
 git fetch -q origin main && git reset -q --hard origin/main
 if [ ! -f .env ]; then
@@ -28,6 +29,11 @@ if [ ! -f .env ]; then
 fi
 grep -q '^SITE_ADDRESS=' .env && sed -i "s/^SITE_ADDRESS=.*/SITE_ADDRESS=$HOST/" .env || echo "SITE_ADDRESS=$HOST" >> .env
 grep -q '^EVAL_ENABLED=1' .env || echo "EVAL_ENABLED=1" >> .env
+# Generated once on the server, never committed: the copilot's bearer token and Grafana's admin password.
+grep -q '^OPS_TOKEN=[0-9a-f]\{48\}$' .env || { sed -i '/^OPS_TOKEN=/d' .env; echo "OPS_TOKEN=$(openssl rand -hex 24)" >> .env; }
+grep -q '^GRAFANA_ADMIN_PASSWORD=[0-9a-f]\{24\}$' .env || { sed -i '/^GRAFANA_ADMIN_PASSWORD=/d' .env; echo "GRAFANA_ADMIN_PASSWORD=$(openssl rand -hex 12)" >> .env; }
+PUBLIC="${PUBLIC_URL:-https://$HOST}"
+sed -i '/^GRAFANA_ROOT_URL=/d' .env; echo "GRAFANA_ROOT_URL=${PUBLIC%/}/grafana/" >> .env
 sudo docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build --remove-orphans
 # The Caddyfile is a single-file mount; git replaces the file, so restart Caddy to read the new one.
 sudo docker compose -f docker-compose.yml -f docker-compose.prod.yml restart caddy

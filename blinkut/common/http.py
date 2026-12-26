@@ -34,6 +34,12 @@ class HttpError(Exception):
         self.headers = headers or {}
 
 
+def _target(url: str) -> str:
+    """The service a URL points at: its host name ("inventory", "payment-mock", ...)."""
+    host = url.split("://", 1)[-1].split("/", 1)[0]
+    return host.split(":", 1)[0] or "unknown"
+
+
 @dataclass(frozen=True, slots=True)
 class UpstreamResponse:
     """What callers need from another service's answer, read in full."""
@@ -43,6 +49,17 @@ class UpstreamResponse:
 
     def json(self):
         return jsonlib.loads(self.content)
+
+    def raise_for_status(self) -> None:
+        """Raises UpstreamStatusError for a 4xx or 5xx answer, like httpx did."""
+        if self.status_code >= 400:
+            raise UpstreamStatusError(self.status_code, self.content[:200].decode("utf-8", "replace"))
+
+
+class UpstreamStatusError(Exception):
+    def __init__(self, status: int, body: str) -> None:
+        super().__init__(f"upstream answered {status}: {body}")
+        self.status = status
 
 
 class ServiceClient(metaclass=Singleton):
@@ -75,9 +92,20 @@ class ServiceClient(metaclass=Singleton):
         return send
 
     async def _send(self, method: str, url: str, *, timeout: float, **kwargs) -> UpstreamResponse:
-        async with self.http.request(method, url, timeout=aiohttp.ClientTimeout(total=timeout), **kwargs) as r:
-            body = await r.read()
-            return UpstreamResponse(r.status, body, {k.lower(): v for k, v in r.headers.items()})
+        target = _target(url)
+        loop = asyncio.get_running_loop()
+        started = loop.time()
+        outcome = "unreachable"
+        try:
+            async with self.http.request(method, url, timeout=aiohttp.ClientTimeout(total=timeout), **kwargs) as r:
+                body = await r.read()
+                outcome = "5xx" if r.status >= 500 else "4xx" if r.status >= 400 else "ok"
+                return UpstreamResponse(r.status, body, {k.lower(): v for k, v in r.headers.items()})
+        except (asyncio.TimeoutError, TimeoutError):
+            outcome = "timeout"
+            raise
+        finally:
+            metrics.upstream.labels(settings.service_name, target, outcome).observe(loop.time() - started)
 
     async def call(self, base_url: str, path: str, *, method: str | None = None, json: object = None,
                    headers: dict | None = None, params: dict | None = None, timeout: float = 2.0) -> UpstreamResponse:

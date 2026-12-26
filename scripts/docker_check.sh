@@ -36,6 +36,13 @@ for _ in $(seq 1 60); do
   sleep 2
 done
 
+echo "== waiting for the observability stack (it competes for CPU while starting)"
+for _ in $(seq 1 60); do
+  curl -fsS http://localhost:3007/grafana/api/health >/dev/null 2>&1 && curl -fsS http://localhost:3005/healthz >/dev/null 2>&1 && break
+  sleep 2
+done
+sleep 5
+
 echo "== API checks"
 $PYTHON scripts/system_check.py --base-url "$BASE_URL" --fast || failed=1
 
@@ -68,6 +75,43 @@ if $COMPOSE exec -T catalog python -m tools.replay_stream dry-run inventory.even
 else
   echo "FAIL  replay dry run"; failed=1
 fi
+
+echo "== observability"
+OPS_TOKEN=check-ops-token-0123456789
+OPS_URL=http://localhost:3005/mcp
+for _ in $(seq 1 30); do curl -fsS http://localhost:3007/grafana/api/health >/dev/null 2>&1 && break; sleep 2; done
+if curl -fsS http://localhost:3007/grafana/api/dashboards/uid/blinkut | grep -q '"uid":"blinkut"'; then
+  echo "PASS  grafana: dashboard provisioned and readable without logging in"
+else
+  echo "FAIL  grafana: dashboard missing"; failed=1
+fi
+up=$(curl -fsS 'http://localhost:9090/api/v1/query?query=sum(up%7Bjob%3D%22blinkut%22%7D)' | $PYTHON -c "import json,sys; r=json.load(sys.stdin)['data']['result']; print(int(float(r[0]['value'][1])) if r else 0)")
+[ "$up" -ge 6 ] && echo "PASS  prometheus: $up of 6 services scraped" || { echo "FAIL  prometheus: only $up services up"; failed=1; }
+tools=$($PYTHON scripts/ask_copilot.py --url "$OPS_URL" --token "$OPS_TOKEN" tools | tr -d ' \n')
+[ "$(echo "$tools" | grep -o '"' | wc -l)" -ge 12 ] && echo "PASS  copilot: MCP tools listed $tools" || { echo "FAIL  copilot tools: $tools"; failed=1; }
+[ "$(curl -s -o /dev/null -w '%{http_code}' -X POST "$OPS_URL")" = 401 ] && echo "PASS  copilot: refuses calls without the token" \
+  || { echo "FAIL  copilot: answered without a token"; failed=1; }
+logs=0
+for _ in $(seq 1 15); do
+  logs=$($PYTHON scripts/ask_copilot.py --url "$OPS_URL" --token "$OPS_TOKEN" call search_logs '{"service": "gateway|checkout|inventory", "start": "-15m", "limit": 50}' \
+         | $PYTHON -c "import json,sys; print(json.load(sys.stdin)['count'])" 2>/dev/null || echo 0)
+  [ "$logs" -gt 0 ] && break; sleep 3
+done
+[ "$logs" -gt 0 ] && echo "PASS  logs: $logs lines found in Loki through the copilot" || { echo "FAIL  logs: nothing in Loki"; failed=1; }
+
+echo "== chaos: inventory down for 30 s during a sale, then ask the copilot why"
+if $PYTHON scripts/chaos_check.py --base-url "$BASE_URL" \
+     --stop-cmd "$COMPOSE stop inventory" --start-cmd "$COMPOSE start inventory" \
+     --copilot-url "$OPS_URL" --copilot-token "$OPS_TOKEN" \
+     --stock 200 --buyers 20 --duration 80 --outage-at 20 --outage 30 --think-max 2.5 --settle 120 --scrape-wait 15; then
+  echo "PASS  chaos: recovered with no oversell or stuck orders; copilot named inventory"
+else
+  echo "FAIL  chaos"; failed=1
+fi
+stuck_refunds=$(psql "SELECT count(*) FROM checkout.orders WHERE refund_status = 'PENDING' AND updated_at < now() - interval '30 seconds'")
+[ "$stuck_refunds" = 0 ] && echo "PASS  refunds: none left pending" || { echo "FAIL  refunds: $stuck_refunds stuck in PENDING"; failed=1; }
+oversold=$(psql "SELECT count(*) FROM inventory.stock WHERE available < 0 OR available > total")
+[ "$oversold" = 0 ] && echo "PASS  stock rows consistent after the outage" || { echo "FAIL  $oversold stock rows out of range"; failed=1; }
 
 [ "$failed" = 0 ] && echo "== ALL CHECKS PASSED" || echo "== SOME CHECKS FAILED"
 exit "$failed"

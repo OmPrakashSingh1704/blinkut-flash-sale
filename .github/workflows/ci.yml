@@ -54,6 +54,6 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: "3.13"
-      - run: pip install httpx
+      - run: pip install httpx "mcp==2.4.1"
       - name: Build, start and check every service
         run: bash scripts/docker_check.sh

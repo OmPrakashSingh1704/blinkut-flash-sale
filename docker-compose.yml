@@ -40,7 +40,7 @@ services:
 
   gateway:
     <<: *service
-    command: ["uvicorn", "blinkut.gateway.app:app", "--host", "0.0.0.0", "--port", "3000"]
+    command: ["uvicorn", "blinkut.gateway.app:app", "--host", "0.0.0.0", "--port", "3000", "--no-access-log"]
     environment:
       CATALOG_URL: http://catalog:3001
       INVENTORY_URL: http://inventory:3002
@@ -49,15 +49,15 @@ services:
 
   catalog:
     <<: *service
-    command: ["uvicorn", "blinkut.catalog.app:app", "--host", "0.0.0.0", "--port", "3001"]
+    command: ["uvicorn", "blinkut.catalog.app:app", "--host", "0.0.0.0", "--port", "3001", "--no-access-log"]
 
   inventory:
     <<: *service
-    command: ["uvicorn", "blinkut.inventory.app:app", "--host", "0.0.0.0", "--port", "3002"]
+    command: ["uvicorn", "blinkut.inventory.app:app", "--host", "0.0.0.0", "--port", "3002", "--no-access-log"]
 
   checkout:
     <<: *service
-    command: ["uvicorn", "blinkut.checkout.app:app", "--host", "0.0.0.0", "--port", "3003"]
+    command: ["uvicorn", "blinkut.checkout.app:app", "--host", "0.0.0.0", "--port", "3003", "--no-access-log"]
     environment:
       CATALOG_URL: http://catalog:3001
       INVENTORY_URL: http://inventory:3002
@@ -66,17 +66,71 @@ services:
 
   payment-mock:
     <<: *service
-    command: ["uvicorn", "blinkut.payment_mock.app:app", "--host", "0.0.0.0", "--port", "3004"]
+    command: ["uvicorn", "blinkut.payment_mock.app:app", "--host", "0.0.0.0", "--port", "3004", "--no-access-log"]
 
   notifier:
     <<: *service
-    command: ["python", "-m", "blinkut.notifier.main"]
+    command: ["python", "-m", "blinkut.notifier.main"]  # metrics on :3006
+
+  # ---- observability: metrics, logs, dashboard, ops copilot ----
 
   prometheus:
     image: prom/prometheus:v3.1.0
-    volumes: [./ops/prometheus.yml:/etc/prometheus/prometheus.yml:ro]
+    command: ["--config.file=/etc/prometheus/prometheus.yml", "--storage.tsdb.retention.time=15d"]
+    volumes: [./ops/prometheus.yml:/etc/prometheus/prometheus.yml:ro, promdata:/prometheus]
     ports: ["9090:9090"]
+
+  loki:
+    image: grafana/loki:3.6.24
+    command: ["-config.file=/etc/loki/loki.yml"]
+    volumes: [./ops/loki.yml:/etc/loki/loki.yml:ro, lokidata:/loki]
+    restart: unless-stopped
+
+  # Ships every container's JSON logs to Loki. Reads the Docker socket to discover containers.
+  vector:
+    image: timberio/vector:0.64.0-alpine
+    volumes:
+      - ./ops/vector.yaml:/etc/vector/vector.yaml:ro
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - vectordata:/var/lib/vector
+    depends_on: [loki]
+    restart: unless-stopped
+
+  grafana:
+    image: grafana/grafana:13.4.1
+    environment:
+      GF_SERVER_ROOT_URL: ${GRAFANA_ROOT_URL:-http://localhost:3007/grafana/}
+      GF_SERVER_SERVE_FROM_SUB_PATH: "true"
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-admin}
+      GF_AUTH_ANONYMOUS_ENABLED: "true"   # read-only dashboard for anyone with the link
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/dashboards/blinkut.json
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_NEWS_NEWS_FEED_ENABLED: "false"
+    volumes:
+      - ./ops/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./ops/grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafanadata:/var/lib/grafana
+    ports: ["3007:3000"]
+    depends_on: [prometheus, loki]
+    restart: unless-stopped
+
+  # MCP server: explain_errors, service_health, query_metrics, search_logs, trace_request, order_timeline.
+  ops:
+    <<: *service
+    command: ["python", "-m", "blinkut.ops.server", "--http", "--port", "3005"]
+    environment:
+      SERVICE_NAME: ops
+      PROMETHEUS_URL: http://prometheus:9090
+      LOKI_URL: http://loki:3100
+    ports: ["3005:3005"]
 
 volumes:
   pgdata:
   redisdata:
+  promdata:
+  lokidata:
+  vectordata:
+  grafanadata:

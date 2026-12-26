@@ -1,6 +1,15 @@
 global:
   scrape_interval: 5s
+  evaluation_interval: 5s
 scrape_configs:
+  # One target group per service, labelled, so `up{service="inventory"} == 0`
+  # says plainly which service stopped answering.
   - job_name: blinkut
+    honor_labels: true  # our metrics carry their own `service` label
     static_configs:
-      - targets: ["gateway:3000", "catalog:3001", "inventory:3002", "checkout:3003", "payment-mock:3004"]
+      - {targets: ["gateway:3000"], labels: {service: gateway}}
+      - {targets: ["catalog:3001"], labels: {service: catalog}}
+      - {targets: ["inventory:3002"], labels: {service: inventory}}
+      - {targets: ["checkout:3003"], labels: {service: checkout}}
+      - {targets: ["payment-mock:3004"], labels: {service: payment-mock}}
+      - {targets: ["notifier:3006"], labels: {service: notifier}}

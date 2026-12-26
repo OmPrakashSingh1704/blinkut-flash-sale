@@ -67,3 +67,29 @@ class Stampede(unittest.IsolatedAsyncioTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class UpstreamResponseContract(unittest.TestCase):
+    """The service client's response must keep the calls the saga relies on."""
+
+    def test_raise_for_status(self):
+        from blinkut.common.http import UpstreamResponse, UpstreamStatusError
+        UpstreamResponse(200, b"{}", {}).raise_for_status()
+        UpstreamResponse(202, b"{}", {}).raise_for_status()
+        for status in (400, 409, 500, 503):
+            with self.assertRaises(UpstreamStatusError) as caught:
+                UpstreamResponse(status, b'{"error":"X"}', {}).raise_for_status()
+            self.assertEqual(caught.exception.status, status)
+
+    def test_every_attribute_the_services_use_exists(self):
+        import re
+        from pathlib import Path
+        from blinkut.common.http import UpstreamResponse
+        used = set()
+        callers = ("checkout", "gateway", "payment_mock")  # the services that call others
+        for path in (p for c in callers for p in Path("blinkut", c).glob("*.py")):
+            # r = await service_client.call(...) / *_client.<method>(...) results are named r or c
+            used |= set(re.findall(r"\br\.(\w+)", path.read_text(encoding="utf-8")))
+        known_not_responses = {"status", "read", "headers", "items"}  # aiohttp internals in http.py
+        missing = sorted(a for a in used - known_not_responses if not hasattr(UpstreamResponse(200, b"{}", {}), a))
+        self.assertEqual(missing, [], f"service code uses attributes UpstreamResponse lacks: {missing}")

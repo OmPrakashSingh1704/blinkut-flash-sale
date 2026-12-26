@@ -14,7 +14,14 @@ class Metrics(metaclass=Singleton):
             buckets=(0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5),
         )
         self.reservations = Counter("inventory_reservations_total", "Reservation attempts by result", ["result"])
-        self.orders = Counter("checkout_orders_total", "Order state transitions", ["status"])
+        self.orders = Counter("checkout_orders_total", "Order state transitions", ["status", "reason"])
+        # Every call to another service, by caller, target and outcome: what an
+        # incident review needs to tell "checkout failed" from "inventory was down".
+        self.upstream = Histogram(
+            "upstream_request_duration_seconds", "Calls to other services",
+            ["service", "target", "outcome"],
+            buckets=(0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5),
+        )
         self.page_cache = Counter("catalog_page_cache_total", "Catalog page reads by layer and result",
                                   ["layer", "result"])
         self.shed = Counter("gateway_shed_total", "Requests rejected with 429 by reason", ["reason"])

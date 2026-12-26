@@ -33,7 +33,7 @@ class CheckoutSaga(metaclass=Singleton):
             "store_id": order.store_id, "product_id": order.product_id, "qty": order.qty,
             "amount_paise": order.amount_paise, "status": order.status, "failure_reason": order.failure_reason,
         }))
-        metrics.orders.labels(order.status).inc()
+        metrics.orders.labels(order.status, order.failure_reason or "").inc()
 
     async def request_charge(self, order: Order, mock_outcome: str | None = None) -> None:
         result = await payment_client.charge(order.id, order.amount_paise, mock_outcome)

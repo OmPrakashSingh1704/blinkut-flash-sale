@@ -82,6 +82,12 @@ class Settings(metaclass=Singleton):
         # (needs the proxy's X-Request-Start stamp). 0 turns it off.
         self.shed_queue_ms = _int("SHED_QUEUE_MS", 500)
 
+        # Ops copilot (MCP server)
+        self.prometheus_url = _str("PROMETHEUS_URL", "http://localhost:9090")
+        self.loki_url = _str("LOKI_URL", "http://localhost:3100")
+        self.ops_token = _str("OPS_TOKEN", "")  # required for the HTTP transport
+        self.ops_timezone = _str("OPS_TIMEZONE", "Asia/Kolkata")  # how "20:03" in a question is read
+
         # Payment mock
         self.pay_fail_rate = _float("PAY_FAIL_RATE", 0.1)
         self.pay_drop_rate = _float("PAY_DROP_RATE", 0.02)

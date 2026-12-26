@@ -41,5 +41,17 @@ services:
     ports: !override ["127.0.0.1:9090:9090"]
     deploy: { resources: { limits: { memory: 256m } } }
 
+  # Reached through Caddy (/grafana, /mcp) only.
+  grafana:
+    ports: !reset []
+    deploy: { resources: { limits: { memory: 256m } } }
+  ops:
+    ports: !reset []
+    deploy: { resources: { limits: { memory: 160m } } }
+  loki:
+    deploy: { resources: { limits: { memory: 256m } } }
+  vector:
+    deploy: { resources: { limits: { memory: 128m } } }
+
 volumes:
   caddydata:

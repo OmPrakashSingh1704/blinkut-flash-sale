@@ -1,0 +1,33 @@
+# Ships every container's stdout to Loki. Our services log one JSON object per
+# line; Loki labels are kept small (service, level) and everything else, such as
+# correlation_id and order_id, stays in the line for LogQL's `| json`.
+data_dir: /var/lib/vector
+sources:
+  containers:
+    type: docker_logs
+    exclude_containers: [vector]
+transforms:
+  shape:
+    type: remap
+    inputs: [containers]
+    source: |
+      service = .label."com.docker.compose.service"
+      if service == null { service = .container_name }
+      .service = service
+      parsed, err = parse_json(.message)
+      if err == null && is_object(parsed) {
+        .level = downcase(string(parsed.level) ?? "info")
+      } else {
+        .level = "info"
+      }
+sinks:
+  loki:
+    type: loki
+    inputs: [shape]
+    endpoint: http://loki:3100
+    encoding: {codec: text}
+    labels:
+      service: "{{ service }}"
+      level: "{{ level }}"
+    out_of_order_action: accept
+    healthcheck: {enabled: false}
