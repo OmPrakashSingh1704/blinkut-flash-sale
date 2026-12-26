@@ -86,11 +86,15 @@ class OrderRepository(metaclass=Singleton):
                                     WHERE status = 'PENDING_PAYMENT' AND pay_deadline < now() LIMIT $1""", limit)
         return [r["id"] for r in rows]
 
+    # The status is written into the SQL, not passed as a parameter: asyncpg prepares
+    # statements, and with a generic plan Postgres can't tell that "status = $1" fits the
+    # partial index orders_saga, so it scanned every order ever placed, on every sweep.
+    _STUCK = {status: f"""SELECT id FROM checkout.orders WHERE status = '{status}'
+                           AND updated_at < now() - make_interval(secs => $1) LIMIT $2"""
+              for status in ("PAID", "CANCELLING")}
+
     async def stuck_in(self, conn, status: str, older_than_seconds: float = 2, limit: int = 100) -> list[str]:
-        rows = await conn.fetch(
-            """SELECT id FROM checkout.orders WHERE status = $1
-                AND updated_at < now() - make_interval(secs => $2) LIMIT $3""",
-            status, float(older_than_seconds), limit)
+        rows = await conn.fetch(self._STUCK[status], float(older_than_seconds), limit)
         return [r["id"] for r in rows]
 
     async def refunds_pending(self, conn, limit: int = 100) -> list[Order]:

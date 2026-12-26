@@ -92,6 +92,28 @@ class CheckoutTransactions(unittest.IsolatedAsyncioTestCase):
         saga.cancel.assert_called_once()
 
 
+@unittest.skipUnless(DSN, "set TEST_DATABASE_URL to run")
+class SweeperQueries(unittest.IsolatedAsyncioTestCase):
+    """The saga sweeper runs every 2 s in every checkout process, so its queries must use
+    the partial index however Postgres plans them (asyncpg prepares statements)."""
+
+    async def asyncSetUp(self):
+        await migrate(DSN)
+        await db.connect(DSN)
+
+    async def asyncTearDown(self):
+        await db.close()
+
+    async def test_stuck_order_queries_use_the_saga_index_with_generic_plans(self):
+        async with db.pool.acquire() as conn:
+            await conn.execute("SET plan_cache_mode = force_generic_plan")
+            await conn.execute("SET enable_seqscan = off")  # a tiny test table would favour a scan anyway
+            for status, sql in orders._STUCK.items():
+                await conn.execute(f"PREPARE stuck_{status.lower()}(float8, int) AS {sql}")
+                plan = "\n".join(r[0] for r in await conn.fetch(f"EXPLAIN EXECUTE stuck_{status.lower()}(2, 100)"))
+                self.assertIn("orders_saga", plan, f"{status}: {plan}")
+
+
 class Recorder(StreamConsumer):
     """Writes each event id to a table; an event whose payload says so raises."""
     stream, group, schema = "test-batch", "test-batch", "checkout"
