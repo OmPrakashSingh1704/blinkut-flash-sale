@@ -2,6 +2,8 @@
 
 Zero-oversell inventory and checkout for a festival flash sale: 500 dark stores, 50,000 units of 20 products, thousands of requests per second.
 
+**Live, on four 2-vCPU AWS servers:** about **315 checkouts/s** (every buyer reserving and paying) with **0 errors in 274,832 requests** and **0 units oversold**. On one server: 18,284 requests/s for a single hot item. Details in [`docs/load-test.md`](docs/load-test.md).
+
 Services: **gateway**, **catalog** (read model), **inventory** (source of truth), **checkout** (saga), **payment-mock**, **notifier**. Postgres, with Redis Streams as the event backbone. See [ARCHITECTURE.md](ARCHITECTURE.md) and [docs/events.md](docs/events.md).
 
 ## Code layout
@@ -50,10 +52,10 @@ Four servers in `ap-southeast-2` (the only region this account's organization al
 | Machine | Runs | Compose override |
 |---|---|---|
 | 1. db (`c7i-flex.large`, 2 vCPU, 4 GB) | Postgres alone | `docker-compose.role-db.yml` |
-| 2. app × 2 (`m7i-flex.large`, 2 vCPU, 8 GB each) | gateway, catalog, inventory, checkout, payment mock, notifier (2 processes each for the busy ones); Caddy sends each request to the gateway with fewer in flight, and each gateway calls its own server's services | `docker-compose.role-app.yml` |
-| 3. edge (`t3.small`, public address) | Caddy (automatic HTTPS on an `sslip.io` name for the Elastic IP), Redis, Prometheus, Loki, Grafana, the ops copilot | `docker-compose.role-edge.yml` |
+| 2. app × 2 (`m7i-flex.large`, 2 vCPU, 8 GB each) | gateway, catalog, inventory, checkout, notifier (several processes each for the busy ones); Caddy sends each request to the gateway with fewer in flight, and each gateway calls its own server's services | `docker-compose.role-app.yml` |
+| 3. edge (`t3.small`, public address) | Caddy (automatic HTTPS on an `sslip.io` name for the Elastic IP), Redis, the payment mock (it stands in for an outside provider; webhooks go back to the server that created the order), Prometheus, Loki, Grafana, the ops copilot | `docker-compose.role-edge.yml` |
 
-Containers keep their service names; `extra_hosts` points them at the other machines' private addresses. Only these servers can reach each other (security group `blinkut-internal`); the database and app servers take no traffic from the internet. With the AWS CLI configured:
+All servers run one image, `blinkut-app`, built from a multi-stage `Dockerfile`: the build stage installs the locked dependencies with uv, and the runtime stage copies only the virtual environment and the code. The deploy script builds on every server at the same time, then starts both app servers together (about 3½ minutes end to end). Containers keep their service names; `extra_hosts` points them at the other machines' private addresses. Only these servers can reach each other (security group `blinkut-internal`); the database and app servers take no traffic from the internet. With the AWS CLI configured:
 
 ```bash
 IP=$(bash deploy/aws_provision.sh)        # key pair, web security group, the edge server, Elastic IP (re-runnable)
@@ -121,6 +123,18 @@ The concurrency tests hammer one item with 600 simultaneous buyers and check tha
 
 ### Load test on the live deployment
 
+**Checkout on four servers** (4,200 buyers who each reserve, check out and pay; 2,000 items; 4 min):
+
+| Step | Checkouts/s | Error rate | Oversell |
+|---|---|---|---|
+| One `t3.small` | 24 | 1.55% | 0 |
+| Split into Postgres / services / edge (3 × `t3.small`) | 65 | 0.108% | 0 |
+| Two app servers, bigger database server | ~215 | 0.003% | 0 |
+| Payment mock off the app servers; order in one statement | 272 | 0.000% | 0 |
+| One SQL statement per step, half the Redis calls | **315** | **0.000%** (0 of 274,832) | **0** |
+
+**Earlier, on one `t3.small`:**
+
 | Run | Requests/s | p95 | Error rate | Units sold | Oversell |
 |---|---|---|---|---|---|
 | Flash sale at scale: 3,600 buyers, 500 units, 3 min | **11,540** | 230 ms | 0.000% | 485 / 500 | 0 |
@@ -129,7 +143,7 @@ The concurrency tests hammer one item with 600 simultaneous buyers and check tha
 | Flash spike: 2,000 buyers, 500 units | 2,139 | 1.2 s | 0.01% | 478 / 500 | 0 |
 | Sustained: 300 buyers | 1,130 | 220 ms | 0.00% | — | 0 |
 
-One 2-vCPU `t3.small` behind CloudFront, load generated from AWS machines in the same region (3 machines for the 3,600-buyer hot-item run, 7 for the others). The hot-item runs are mostly product-page reads that CloudFront answers; in the brief's sale hundreds of pages change constantly, so most requests reach the server. Setup, the database check, and the problems the test found and how each was fixed: [`docs/load-test.md`](docs/load-test.md).
+These ran on one 2-vCPU `t3.small` behind CloudFront, with load generated from AWS machines in the same region (3 machines for the 3,600-buyer hot-item run, 7 for the others). The hot-item runs are mostly product-page reads that CloudFront answers; in the brief's sale hundreds of pages change constantly, so most requests reach the server. Setup, the database check, and the problems the test found and how each was fixed: [`docs/load-test.md`](docs/load-test.md).
 
 ## Feature status
 
@@ -137,10 +151,10 @@ One 2-vCPU `t3.small` behind CloudFront, load generated from AWS machines in the
 |---|---|
 | M1 Services, OpenAPI, event schemas, auth | Done: OpenAPI for every service in `docs/openapi/` (public API in `gateway.json`); events in `docs/events.md`; JWT bearer auth for clients; `x-internal-token` required on every internal route |
 | M2 Reserve / confirm / release with TTL, zero oversell | Done, covered by concurrency tests |
-| M3 Checkout saga, mock provider, compensation, idempotency | Done |
+| M3 Checkout saga, mock provider, compensation, idempotency | Done; each step, with its event, is one SQL statement and one commit; 315 checkouts/s with 0 errors on the live deployment |
 | M4 Outbox, idempotent consumers, per-product ordering, replay | Done (`tools.replay_catalog`) |
 | M5 Rate limit, waiting room, backpressure, caching | Done; overload sheds by queue time, never checkout or webhooks |
-| M6 Load test | Done, on the live deployment: **11,540 requests/s** with 3,600 buyers, **0 errors**, p95 230 ms, **0 oversell**; ceiling **18,284 requests/s** at 0.004% errors; the brief's 500-store sale at 3,600 buyers: 0.012% errors, 0 oversell across 10,000 items. Details: [`docs/load-test.md`](docs/load-test.md) |
+| M6 Load test | Done, on the live deployment: checkout at **315 checkouts/s**, 0 errors, 0 oversell (four servers); **11,540 requests/s** with 3,600 buyers, **0 errors**, p95 230 ms, **0 oversell**; ceiling **18,284 requests/s** at 0.004% errors; the brief's 500-store sale at 3,600 buyers: 0.012% errors, 0 oversell across 10,000 items. Details: [`docs/load-test.md`](docs/load-test.md) |
 | M7 Correlated logs, RED metrics | Done: JSON logs with correlation ids shipped to Loki; RED, dependency and business metrics in Prometheus |
 | M7 Dashboard, ops copilot / MCP server | Done: Grafana dashboard; MCP server with `explain_errors`, `service_health`, `query_metrics`, `search_logs`, `trace_request`, `order_timeline`. [`docs/observability.md`](docs/observability.md) |
 | G1 Chaos test | Done: `scripts/chaos_check.py` stops inventory mid-sale; runs in CI, and passed on the live deployment (60 s outage, **0 oversell**, every order settled, copilot named inventory as the cause) |
@@ -159,6 +173,7 @@ I used an AI coding assistant (Claude Code) throughout, as a pair programmer: it
 | Deployment | Wrote the Docker, Caddy and AWS scripts, ran the deploys | Chose AWS, the instance size and region, kept everything in one repo |
 | Performance | Ran the load tests, profiled (py-spy, pprof) and proposed fixes; each fix in `docs/load-test.md` came from a measurement | Set the targets (7k, then 30k requests/s), chose which fixes to apply, asked for gzip, connection reuse and the brief's multi-store scenario |
 | Observability | Built the dashboard, the ops copilot (MCP server) and the chaos test | Asked for a hoverable request-rate graph and CloudFront's numbers in Grafana |
-| Bugs it found by testing | Missing `raise_for_status` breaking refunds (chaos test), a broken Vector config, double-counted errors in the copilot | — |
+| Scaling checkout | Profiled checkout (py-spy, Postgres wait events); split the stack across servers; wrote the single-statement SQL, the combined Lua gate and the deploy changes; ran each load test | Asked for the checkout profile, a multi-stage image built once, a second app server, the instance types, the payment mock on the edge, uuid7 ids, TTL jitter, parallel builds; set the list of cuts (one statement per step, half the Redis calls, `hiredis`, orjson) |
+| Bugs it found by testing | Missing `raise_for_status` breaking refunds (chaos test), a broken Vector config, double-counted errors in the copilot; later Redis filling with stream entries, catalog batch deadlocks, Postgres not restarting after a resize, a keep-alive race | — |
 
 Every result quoted in this repository was measured, not estimated; the commands to reproduce them are in `docs/load-test.md`.

@@ -1,8 +1,57 @@
 # Load test results (M6)
 
-Run on 26 Dec 2026 against the live deployment: directly (`https://13-55-167-159.sslip.io`) and through the CloudFront CDN in front of it (`https://d2g91dbyo2ja5t.cloudfront.net`).
+Run on 26–27 Dec 2026 against the live deployment: directly (`https://13-55-167-159.sslip.io`) and through the CloudFront CDN in front of it (`https://d2g91dbyo2ja5t.cloudfront.net`).
 
-## Setup
+The first part is the checkout test on today's four servers. The rest are the earlier runs on a single `t3.small`, which found most of the spike protections.
+
+## Checkout: 4,200 buyers who all pay
+
+Last year's sale broke at checkout, so this test has every buyer go through it. Each buyer (`CheckoutBuyer` in `loadtest/locustfile.py`):
+
+1. Opens a random store's product page.
+2. Reserves a product.
+3. Checks out with an `Idempotency-Key`.
+
+The payment mock then sends its webhook, and the saga confirms or cancels the order. 100 stores × 20 products × 300 units (600,000 units, so the sale never sells out). 4,200 buyers, 4 minutes, from `c7i-flex.large` load machines in the same region (4 machines with 8 Locust processes for the two-app-server runs; 7 and 5 machines for the first two rows), against the server directly. Every row is the same test: same buyers, items and stock. Payment mock at production settings: 10% of payments fail, 2% of webhooks never arrive, 10% are delivered twice.
+
+| Layout and code | Checkouts/s | Requests/s | p95 | p99 | Errors | Oversell |
+|---|---|---|---|---|---|---|
+| 1 × `t3.small`, each step its own commit | 24 | 624 | 4.7 s | 9.2 s | 1.55% (checkout 503s) | 0 |
+| 3 × `t3.small` (Postgres / services / edge) | 65 | 750 | 3.2 s | 5.2 s | 0.108% | 0 |
+| app × 2 `c7i-flex.large`, db `t3.small` | 209–223 | 920–949 | 2.5 s | 3.4 s | 0.001–0.003% | 0 |
+| db `c7i-flex.large`, app × 2 `m7i-flex.large` | 212 | 925 | 2.6 s | 3.5 s | 0.003% | 0 |
+| + payment mock on the edge, order created in one statement, quieter logs | 272 | 1,042 | 2.1 s | 2.8 s | **0.000%** (0 of 255,057) | 0 |
+| + one statement per step, one Redis call per gate, `hiredis`, orjson | **315** | **1,122** | **1.8 s** | **2.5 s** | **0.000%** (0 of 274,832) | **0** |
+
+Requests/s counts every request the buyers sent, including 429s (about 120,000 reserves per run are refused by Caddy's in-flight cap, retried 2–6 s later). p95 is mostly those waits; the median is 61 ms.
+
+Database check after the last run, over the 2,000 test items:
+- No stock row out of range.
+- 67,782 units sold, 32 holds still open when the test stopped (they expire after 2 minutes).
+- Every unit accounted for: sold + held + available = total.
+
+Orders: 67,782 `CONFIRMED`, and 9,334 `CANCELLED` (the mock's failed and lost payments). The catalog and the notifier ended with 0 events pending.
+
+CPU sampled 2 minutes into the last run:
+
+| Server | Idle | Biggest users |
+|---|---|---|
+| app, app2 (`m7i-flex.large`) | 0% | checkout 70%, gateway 55%, inventory 46%, catalog 15%, notifier 12% |
+| edge (`t3.small`) | 14% | payment mock 69%, Caddy 61%, Redis 30% |
+| db (`c7i-flex.large`) | 26% | Postgres 99% of one core |
+
+| # | Found | Fix |
+|---|---|---|
+| 12 | One server: checkout slow and failing (503) under load. A profile showed most CPU went to the framework and the database driver, and each checkout made several round trips with a commit each. | One commit per step; the charge is requested in the background after the order is saved; consumers apply events in batches. |
+| 13 | The single 2-vCPU server was full. | Split by role: Postgres alone, the services, and an edge server (Caddy, Redis, metrics). Then a second app server: Caddy picks the gateway with fewer requests in flight (`least_conn`). 24 → 65 → ~215 checkouts/s. |
+| 14 | Two catalog processes deadlocked applying batches of the same events in different orders. | Each batch is sorted by event key before it is applied. |
+| 15 | After about 20 minutes of tests, Redis (200 MB) filled with stream entries; the outbox relay could no longer publish and live checks failed. | Streams capped at 200,000 entries; Redis given 512 MB. See ARCHITECTURE.md. |
+| 16 | Postgres stayed down after a server resize: no restart policy. | `restart: unless-stopped` on Postgres, Redis and Prometheus. |
+| 17 | The payment mock took CPU on the app servers that checkout needed; each order made several round trips and wrote a log line per step. | Payment mock moved to the edge (webhooks routed back to the server that created the order); the order, its event and the idempotency key written in one statement; routine success lines dropped in production. ~215 → 272 checkouts/s, errors to 0. |
+| 18 | About 8 Redis calls and up to 5 Postgres round trips per purchase. | One statement per step (reserve 5 → 1, webhook 5 → 1, confirms 4 → 1); the gateway's three checks in one Lua script; prices cached in process; `hiredis`; the outbox sends stored JSON as is; catalog pages retired once per store per batch; responses built once with orjson. 272 → 315 checkouts/s. |
+| 19 | Uvicorn closed idle connections after 5 s, shorter than the clients' keep-alive, so some requests failed on a connection the server had just closed. | Server keep-alive 75 s. |
+
+## Setup for the single-server runs
 
 | | |
 |---|---|
@@ -123,19 +172,28 @@ Database check after all three runs, over all 10,000 items: 3,061 units sold, 0 
 
 ## What breaks first
 
-The two cores and 2 GB of the one server; never inventory, Postgres or the hot stock row (under 35% CPU in every run).
-
-- **One hot item:** Caddy terminating TLS for CloudFront's 10,000+ connections, at about 18,000 requests/s.
-- **The brief's sale:** the gateway rebuilding and serving pages that change every few seconds, then memory, between 3,600 and 10,500 buyers.
+- **Checkout, four servers:** the app servers' CPU, at about 315 checkouts/s. Most of it is Python spent on the HTTP calls between gateway, checkout and inventory. The edge server is next (14% idle), and Postgres has room (26% idle).
+- **One hot item (single server):** Caddy terminating TLS for CloudFront's 10,000+ connections, at about 18,000 requests/s.
+- **The brief's browse-and-buy mix (single server):** the gateway rebuilding pages that change every few seconds, then memory, between 3,600 and 10,500 buyers. Not re-run on four servers.
 
 In order:
 
-1. **More cores or a second server.** The gateway is stateless (2 processes); rate limits, the waiting room and the sold-out flag are shared through Redis. A load balancer terminating TLS would take Caddy's share off the box.
-2. **Keep page reads off the gateway:** serve availability as a small, separately cached document, or patch cached pages from the outbox events, rather than rebuilding a store's pages after every reserve.
-3. **A real admission queue for reserves** (places in line, admitted at the rate inventory takes them) instead of shedding retries.
-4. **Then the hot stock row** for a single item at about 10x. Split its stock across several rows and draw from them in turn.
+1. **Fewer hops per purchase, or more app servers.** App servers are interchangeable, so a third adds capacity directly. Cutting the HTTP calls between services would cut most of the remaining CPU per order.
+2. **Room on the edge:** the payment mock on its own server, TLS on a load balancer, a managed Redis.
+3. **Keep page reads off the gateway:** serve availability as a small, separately cached document, or patch cached pages from the outbox events.
+4. **A real admission queue for reserves** (places in line, admitted at the rate inventory takes them) instead of shedding retries.
+5. **Then the hot stock row** for a single item at about 10x. Split its stock across several rows and draw from them in turn.
 
 ## Reproduce
+
+The checkout test (seeds 100 stores × 20 products × 300 units first):
+
+```bash
+bash loadtest/aws_loadgen.sh up 4
+SCENARIO=wide USER_CLASS=CheckoutBuyer HOST=https://<deployment> USERS=4200 STOCK=300 STORES=100 PRODUCTS=20 \
+  DURATION=4m SPAWN_RATE=20 bash loadtest/aws_loadgen.sh run
+bash loadtest/aws_loadgen.sh down
+```
 
 From several AWS machines (how the 11,540 requests/s run was made):
 
