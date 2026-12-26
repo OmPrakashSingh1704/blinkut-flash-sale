@@ -29,29 +29,42 @@ docker compose up --build
 
 The API is at `http://localhost:3000`, interactive OpenAPI docs at `http://localhost:3000/docs`, Prometheus at `http://localhost:9090`, the Grafana dashboard at `http://localhost:3007/grafana/`, and the ops copilot's MCP server at `http://localhost:3005/mcp` (bearer `OPS_TOKEN`).
 
-The specs are also checked in under `docs/openapi/` (`gateway.json` is the public API; the others are the internal routes). Regenerate them after changing a route with `python -m tools.export_openapi`; a test fails if they are out of date.
+The specs are also checked in under `docs/openapi/` (`gateway.json` is the public API; the others are the internal routes). Regenerate them after changing a route with `uv run python -m tools.export_openapi`; a test fails if they are out of date.
 
-Without Docker (Python 3.13, a Postgres and a Redis you run yourself):
+Without Docker ([uv](https://docs.astral.sh/uv/), a Postgres and a Redis you run yourself). Dependencies are pinned in `uv.lock`; `uv sync` installs them into `.venv` (Python 3.13), with the load-test tools in the `dev` group:
 
 ```bash
-python -m venv .venv && .venv/bin/pip install -r requirements-dev.txt
-python -m tools.migrate
-uvicorn blinkut.gateway.app:app --port 3000      # and likewise catalog 3001, inventory 3002,
-                                                 # checkout 3003, payment_mock 3004
-python -m blinkut.notifier.main
+uv sync
+uv run python -m tools.migrate
+uv run uvicorn blinkut.gateway.app:app --port 3000   # and likewise catalog 3001, inventory 3002,
+                                                     # checkout 3003, payment_mock 3004
+uv run python -m blinkut.notifier.main
 ```
 
 ## Deploy (AWS)
 
 **Live:** https://d2g91dbyo2ja5t.cloudfront.net (CloudFront; the server is also reachable directly at https://13-55-167-159.sslip.io). Dashboard: https://d2g91dbyo2ja5t.cloudfront.net/grafana/ (read-only, no login). Ops copilot (MCP): https://d2g91dbyo2ja5t.cloudfront.net/mcp, with the `OPS_TOKEN` from the server's `.env`.
 
-One `t3.small` in `ap-southeast-2` (the only region this account's organization allows) running the same Compose stack behind Caddy (automatic HTTPS on an `sslip.io` name for the Elastic IP). With the AWS CLI configured:
+Three `t3.small` servers in `ap-southeast-2` (the only region this account's organization allows), running the same Compose stack split by role:
+
+| Machine | Runs | Compose override |
+|---|---|---|
+| 1. db | Postgres alone | `docker-compose.role-db.yml` |
+| 2. app | gateway, catalog, inventory, checkout, payment mock, notifier (2 processes each for the busy ones) | `docker-compose.role-app.yml` |
+| 3. edge (public address) | Caddy (automatic HTTPS on an `sslip.io` name for the Elastic IP), Redis, Prometheus, Loki, Grafana, the ops copilot | `docker-compose.role-edge.yml` |
+
+Containers keep their service names; `extra_hosts` points them at the other machines' private addresses. Only the three servers can reach each other (security group `blinkut-internal`); machines 1 and 2 take no traffic from the internet. With the AWS CLI configured:
 
 ```bash
-IP=$(bash deploy/aws_provision.sh)   # key pair, security group, instance, Elastic IP (re-runnable)
-bash deploy/aws_deploy.sh "$IP"      # pull main, generate secrets on the server, start, wait for HTTPS
-python scripts/system_check.py --base-url "https://${IP//./-}.sslip.io"
+IP=$(bash deploy/aws_provision.sh)        # key pair, web security group, the edge server, Elastic IP (re-runnable)
+DB=$(bash deploy/aws_provision_role.sh db)
+APP=$(bash deploy/aws_provision_role.sh app)
+EDGE_INSTANCE=<edge instance id> DB_INSTANCE=$DB APP_INSTANCE=$APP \
+  bash deploy/aws_deploy_cluster.sh "$IP"  # pull main, generate secrets, start all three, wait for HTTPS
+uv run python scripts/system_check.py --base-url "https://${IP//./-}.sslip.io"
 ```
+
+Everything also runs on one server: `bash deploy/aws_deploy.sh "$IP"` after `aws_provision.sh`.
 
 `docker-compose.prod.yml` publishes only Caddy (80/443), binds Prometheus to localhost, and caps memory for a 2 GB machine (with 2 GB swap). Caddy compresses responses (zstd or gzip) and routes `/grafana` and `/mcp`; the deploy script generates `OPS_TOKEN` and the Grafana admin password on the server.
 
@@ -70,7 +83,7 @@ curl -X POST localhost:3000/api/eval/setup -H 'content-type: application/json' \
 
 It returns `{"users":[{"id":"usr_...","token":"..."}]}`. Send the token as `Authorization: Bearer <token>`.
 
-The live deployment is seeded with the brief's catalog: `store_1` … `store_500`, each with `prod_1` … `prod_20`, 5 units each (`python loadtest/seed_catalog.py --host <url> --prefix "" --users 0 --out seed.json`). For example:
+The live deployment is seeded with the brief's catalog: `store_1` … `store_500`, each with `prod_1` … `prod_20`, 5 units each (`uv run python loadtest/seed_catalog.py --host <url> --prefix "" --users 0 --out seed.json`). For example:
 
 ```bash
 curl https://d2g91dbyo2ja5t.cloudfront.net/api/stores/store_1/products
@@ -98,8 +111,8 @@ To force a payment outcome while testing, send `X-Mock-Payment: succeed | fail |
 ## Tests
 
 ```bash
-TEST_DATABASE_URL=postgresql://... python -m unittest discover -s tests -v
-locust -f loadtest/locustfile.py --headless -u 2000 -r 200 -t 2m --host http://localhost:3000
+TEST_DATABASE_URL=postgresql://... uv run python -m unittest discover -s tests -v
+uv run locust -f loadtest/locustfile.py --headless -u 2000 -r 200 -t 2m --host http://localhost:3000
 psql -v store=store_1 -v product=<id printed by locust> -f loadtest/verify_oversell.sql
 ```
 

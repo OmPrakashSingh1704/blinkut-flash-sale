@@ -76,7 +76,8 @@ if "${EDGE[@]}" "sudo docker ps -q -f name=app-postgres-1 | grep -q ." \
 fi
 
 echo "== machine 2: the services"
-"${APP[@]}" "cd ~/app && $BASE -f docker-compose.role-app.yml up -d --build gateway catalog inventory checkout payment-mock notifier vector && sudo docker image prune -f >/dev/null"
+# The services' image is built once, by "migrate" (see docker-compose.yml).
+"${APP[@]}" "cd ~/app && $BASE -f docker-compose.role-app.yml build migrate && $BASE -f docker-compose.role-app.yml up -d gateway catalog inventory checkout payment-mock notifier vector && sudo docker image prune -f >/dev/null"
 
 echo "== machine 3: edge"
 "${EDGE[@]}" bash -s <<'REMOTE'
@@ -86,7 +87,8 @@ BASE="sudo docker compose -f docker-compose.yml -f docker-compose.prod.yml"
 # What moved to the other machines (a no-op once they are gone). The Postgres volume stays.
 $BASE rm -sf gateway catalog inventory checkout payment-mock notifier migrate postgres >/dev/null 2>&1 || true
 EDGE="$BASE -f docker-compose.role-edge.yml"
-$EDGE up -d --build caddy redis prometheus loki grafana ops vector
+$EDGE build migrate  # the copilot (ops) runs the services' image, which "migrate" builds
+$EDGE up -d caddy redis prometheus loki grafana ops vector
 # These read config files mounted from the repo, which `up` doesn't notice.
 $EDGE restart caddy grafana prometheus loki vector
 sudo docker image prune -f >/dev/null

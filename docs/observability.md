@@ -64,7 +64,7 @@ Client config (any MCP client that supports HTTP servers):
 From a terminal:
 
 ```bash
-python scripts/ask_copilot.py --url https://d2g91dbyo2ja5t.cloudfront.net/mcp --token "$OPS_TOKEN" \
+uv run python scripts/ask_copilot.py --url https://d2g91dbyo2ja5t.cloudfront.net/mcp --token "$OPS_TOKEN" \
     ask "why did checkout errors spike at 19:03?"
 # or inside the stack, without MCP:
 docker compose exec ops python -m blinkut.ops.ask "why did checkout errors spike at 19:03?"

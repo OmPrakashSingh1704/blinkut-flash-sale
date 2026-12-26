@@ -52,7 +52,7 @@ Consumers: `notifier`.
 
 ## Dead letters
 
-An event that fails `MAX_DELIVERIES` times (default 5) moves to `dlq:<stream>` with `group`, `source_id` and `reason`. Inspect and replay with `python -m tools.dlq list|replay <stream> [id]`.
+An event that fails `MAX_DELIVERIES` times (default 5) moves to `dlq:<stream>` with `group`, `source_id` and `reason`. Inspect and replay with `uv run python -m tools.dlq list|replay <stream> [id]`.
 
 ## Replaying events
 
@@ -60,17 +60,17 @@ An event that fails `MAX_DELIVERIES` times (default 5) moves to `dlq:<stream>` w
 
 ```bash
 # What happened to one request, across every inventory event it caused
-python -m tools.replay_stream list inventory.events --correlation-id <id>
+uv run python -m tools.replay_stream list inventory.events --correlation-id <id>
 
 # What would the catalog do with the events from 20:03 to 20:05? (rolled back, no side effects)
-python -m tools.replay_stream dry-run inventory.events --consumer catalog \
+uv run python -m tools.replay_stream dry-run inventory.events --consumer catalog \
     --from 2026-12-27T20:03:00+05:30 --to 2026-12-27T20:05:00+05:30
 
 # Re-run them for real after a fix, including events already processed
-python -m tools.replay_stream apply inventory.events --consumer catalog --from ... --reprocess
+uv run python -m tools.replay_stream apply inventory.events --consumer catalog --from ... --reprocess
 
 # Older than Redis keeps? Read the outbox instead
-python -m tools.replay_stream list checkout.events --source outbox --key ord_...
+uv run python -m tools.replay_stream list checkout.events --source outbox --key ord_...
 ```
 
 - `dry-run` applies each event inside one transaction that is always rolled back; cache invalidation and notifications never run.

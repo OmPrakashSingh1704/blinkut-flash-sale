@@ -8,7 +8,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 COMPOSE="docker compose -f docker-compose.yml -f docker-compose.check.yml -p blinkut-check"
-PYTHON="${PYTHON:-python}"
+PYTHON="${PYTHON:-uv run --no-sync python}"  # after `uv sync`
 BASE_URL="${BASE_URL:-http://localhost:3000}"
 failed=0
 
@@ -23,7 +23,7 @@ trap cleanup EXIT
 [ -f .env ] || cp .env.example .env
 
 echo "== building and starting the stack"
-$COMPOSE up -d --build --wait --wait-timeout 180 postgres redis
+$COMPOSE up -d --wait --wait-timeout 180 postgres redis
 $COMPOSE up -d --build
 
 echo "== waiting for the gateway"

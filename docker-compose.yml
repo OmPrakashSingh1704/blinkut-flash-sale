@@ -1,5 +1,8 @@
 x-service: &service
-  build: .
+  # One image for every service, built once by "migrate" below; each service runs its own
+  # command. Never pulled: it exists only where it was built.
+  image: blinkut-app:latest
+  pull_policy: never
   env_file: .env
   restart: unless-stopped
   depends_on:
@@ -31,16 +34,20 @@ services:
       retries: 30
 
   migrate:
-    build: .
+    image: blinkut-app:latest
+    build: .  # the one build for every service
     env_file: .env
     command: ["python", "-m", "tools.migrate"]
     depends_on:
       postgres:
         condition: service_healthy
 
+  # Every HTTP service keeps idle connections 75 s, longer than its clients do (Caddy 60 s,
+  # the services' own HTTP client 30 s). With uvicorn's default of 5 s, a client could send
+  # a request on a connection the server was closing that instant: "Server disconnected".
   gateway:
     <<: *service
-    command: ["uvicorn", "blinkut.gateway.app:app", "--host", "0.0.0.0", "--port", "3000", "--no-access-log"]
+    command: ["uvicorn", "blinkut.gateway.app:app", "--host", "0.0.0.0", "--port", "3000", "--no-access-log", "--timeout-keep-alive", "75"]
     environment:
       CATALOG_URL: http://catalog:3001
       INVENTORY_URL: http://inventory:3002
@@ -49,15 +56,15 @@ services:
 
   catalog:
     <<: *service
-    command: ["uvicorn", "blinkut.catalog.app:app", "--host", "0.0.0.0", "--port", "3001", "--no-access-log"]
+    command: ["uvicorn", "blinkut.catalog.app:app", "--host", "0.0.0.0", "--port", "3001", "--no-access-log", "--timeout-keep-alive", "75"]
 
   inventory:
     <<: *service
-    command: ["uvicorn", "blinkut.inventory.app:app", "--host", "0.0.0.0", "--port", "3002", "--no-access-log"]
+    command: ["uvicorn", "blinkut.inventory.app:app", "--host", "0.0.0.0", "--port", "3002", "--no-access-log", "--timeout-keep-alive", "75"]
 
   checkout:
     <<: *service
-    command: ["uvicorn", "blinkut.checkout.app:app", "--host", "0.0.0.0", "--port", "3003", "--no-access-log"]
+    command: ["uvicorn", "blinkut.checkout.app:app", "--host", "0.0.0.0", "--port", "3003", "--no-access-log", "--timeout-keep-alive", "75"]
     environment:
       CATALOG_URL: http://catalog:3001
       INVENTORY_URL: http://inventory:3002
@@ -66,7 +73,7 @@ services:
 
   payment-mock:
     <<: *service
-    command: ["uvicorn", "blinkut.payment_mock.app:app", "--host", "0.0.0.0", "--port", "3004", "--no-access-log"]
+    command: ["uvicorn", "blinkut.payment_mock.app:app", "--host", "0.0.0.0", "--port", "3004", "--no-access-log", "--timeout-keep-alive", "75"]
 
   notifier:
     <<: *service
