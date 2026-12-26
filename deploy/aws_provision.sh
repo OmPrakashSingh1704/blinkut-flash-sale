@@ -22,7 +22,7 @@ say "account $($AWS sts get-caller-identity --query Account --output text), regi
 if ! $AWS ec2 describe-key-pairs --key-names "$KEY_NAME" >/dev/null 2>&1; then
   mkdir -p "$HOME/.ssh"
   $AWS ec2 create-key-pair --key-name "$KEY_NAME" --key-type ed25519 \
-    --tag-specifications "ResourceType=key-pair,Tags=[{$TAG}]" --query KeyMaterial --output text > "$KEY_FILE"
+    --tag-specifications "ResourceType=key-pair,Tags=[{$TAG}]" --query KeyMaterial --output text | tr -d '\r' > "$KEY_FILE"  # the Windows CLI writes CRLF, which ssh rejects
   chmod 400 "$KEY_FILE"
   say "created key pair, private key at $KEY_FILE"
 else
