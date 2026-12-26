@@ -1,0 +1,26 @@
+{
+  "Name": "blinkut-catalog-1s",
+  "Comment": "Public product pages: cache ~1s, keyed on the query string and API-Version",
+  "DefaultTTL": 1,
+  "MinTTL": 0,
+  "MaxTTL": 2,
+  "ParametersInCacheKeyAndForwardedToOrigin": {
+    "EnableAcceptEncodingGzip": true,
+    "EnableAcceptEncodingBrotli": true,
+    "HeadersConfig": {
+      "HeaderBehavior": "whitelist",
+      "Headers": {
+        "Quantity": 1,
+        "Items": [
+          "API-Version"
+        ]
+      }
+    },
+    "CookiesConfig": {
+      "CookieBehavior": "none"
+    },
+    "QueryStringsConfig": {
+      "QueryStringBehavior": "all"
+    }
+  }
+}

@@ -1,6 +1,6 @@
 # Load test results (M6)
 
-Run on 26 Dec 2026 against the live deployment, `https://13-55-167-159.sslip.io`.
+Run on 26 Dec 2026 against the live deployment: directly (`https://13-55-167-159.sslip.io`) and through the CloudFront CDN in front of it (`https://d2g91dbyo2ja5t.cloudfront.net`).
 
 ## Setup
 
@@ -16,6 +16,19 @@ Run on 26 Dec 2026 against the live deployment, `https://13-55-167-159.sslip.io`
 Latency and throughput count real HTTP requests only. A 409 (sold out) or 429 (shed) is a correct answer and is not counted as an error.
 
 ## Results
+
+### Current: through CloudFront
+
+CloudFront terminates TLS at the edge and caches the public product pages for about a second (keyed on the query string and `API-Version`). Everything else (reserve, checkout, webhooks, orders) passes straight through uncached, with all headers and the raw body.
+
+| Run | Buyers | Requests/s | p50 | p95 | p99 | Error rate | Shed (429) | Units sold | Oversell |
+|---|---|---|---|---|---|---|---|---|---|
+| **Flash spike** | 2,000 (200/s ramp), 500 units, 2 min | **2,139** | 240 ms | **1.2 s** | **3.1 s** | **0.01%** (14 of 257,483) | 16,897 | 478 / 500 | **0** |
+| **Sustained** | 300 (50/s ramp), 2 min | **1,130** | 110 ms | **220 ms** | 400 ms | **0.00%** (0 of 135,405) | 1 | 261 | **0** |
+
+During the sustained run the server itself sat at about 9% CPU: after their one reserve, buyers only browse, and the edge serves those pages. The 14 errors in the spike were 503s (9 checkout, 5 reserve): calls that timed out inside the server during the opening rush, when every buyer reserves at once and reserves cannot be cached.
+
+### Direct to the server (no CDN)
 
 | Run | Buyers | Requests/s | p50 | p95 | p99 | Error rate | Shed (429) | Units sold | Oversell |
 |---|---|---|---|---|---|---|---|---|---|
@@ -35,7 +48,7 @@ The 70 released units are the simulated payment failures and lost webhooks (abou
 
 ## What the load test found, and the fixes
 
-Each row is the same 2,000-buyer spike, on the same server, after the fixes above it.
+Each row is the same 2,000-buyer spike, on the same server, after the fixes above it. Rows 0–4 ran direct; row 5 through CloudFront.
 
 | # | Found | Fix | p95 after |
 |---|---|---|---|
@@ -44,15 +57,16 @@ Each row is the same 2,000-buyer spike, on the same server, after the fixes abov
 | 2 | Still 46 s. The kernel had dropped 22,324 connections at the gateway's full accept queue; SYN retries (1, 3, 7, 15, 31 s) made the tail. | Caddy keeps a bounded pool of 128 keep-alive connections to the gateway, so extra requests wait in Caddy, already stamped, and get shed. | 1.2 s |
 | 3 | Only 191 of 500 units sold. Checkout was shed like any other request, so buyers holding stock were turned away and their holds expired. | Checkout and payment webhooks are never shed: only holders can check out, so that traffic is bounded by stock. Catalog reads and new reserves are shed first. | 2.0 s, 500 / 500 sold |
 | 4 | Catalog reads were most of the traffic and crossed two Python services (gateway, then catalog) for a page already in Redis; Starlette's `BaseHTTPMiddleware` was a large share of every service's CPU. | The gateway answers fresh cached pages from Redis itself, in one round trip (Lua), and calls the catalog only on a miss. Middleware rewritten as plain ASGI. Sustained: 368 → 683 requests/s, p95 790 → 410 ms. | 1.3 s |
+| 5 | The server's 2 cores were shared by one gateway process (a full core) and Caddy's TLS. | Gateway runs as 2 processes (metrics summed with Prometheus multiprocess mode): only +4% (683 → 708 requests/s), as the cores were nearly full. CloudFront in front: TLS at the edge and product pages cached there. Sustained 708 → 1,130 requests/s, p95 420 → 220 ms. | 1.2 s, p99 14 s → 3.1 s |
 
 Zero oversell held in every run, including the broken ones. It rests on the conditional `UPDATE` and the `CHECK (available >= 0)` constraint, not on any of the load protections.
 
 ## What breaks first
 
-On this box, the single gateway process: under sustained load it uses a whole core (97%) while Caddy's TLS takes 40–60% of the other; the catalog, inventory and Postgres stay under 15%. The hot stock row is not yet the limit. In order:
+Through CloudFront, reads no longer reach the server, so the limit is the opening rush of reserves, which must all reach the origin: that is where the p95 and the remaining 503s come from. Direct, the server's two cores are full (gateway plus Caddy's TLS). The hot stock row is not yet the limit; inventory and Postgres stay under 35%. In order:
 
-1. **More gateway processes or instances.** The gateway is stateless; the rate limits and the waiting room are already shared through Redis. Several processes on one host need Prometheus multiprocess mode for metrics.
-2. **More cores** for TLS and the gateway.
+1. **More cores or a second server** for the gateway (already 2 processes, stateless; the rate limits and the waiting room are shared through Redis).
+2. **A real admission queue for reserves** (hand out places in line and let buyers in at the rate inventory can take) instead of shedding retries.
 3. **Then the hot stock row** for a single item at about 10x. Split its stock across several rows (buckets) and draw from them in turn.
 
 ## Reproduce
