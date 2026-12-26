@@ -3,6 +3,8 @@
 #   docker compose -f docker-compose.yml -f docker-compose.prod.yml -f docker-compose.role-edge.yml \
 #     up -d caddy redis prometheus loki grafana ops vector
 # "gateway" and the other services point at machine 2, "postgres" at machine 1.
+# With a second app server, GATEWAYS lists both gateways for Caddy, and Prometheus
+# finds its services in ops/extra-targets/ (both written by aws_deploy_cluster.sh).
 
 x-app: &app
   - "gateway:${APP_PRIVATE_IP}"
@@ -16,12 +18,15 @@ services:
   caddy:
     depends_on: !reset []
     extra_hosts: *app
+    environment:
+      GATEWAYS: ${GATEWAYS:-gateway:3000}
 
   redis:  # used by every service on machine 2
     ports: ["${EDGE_PRIVATE_IP}:6379:6379"]
 
   prometheus:
     extra_hosts: *app
+    volumes: ["./ops/extra-targets:/etc/prometheus/extra:ro"]
 
   ops:
     depends_on: !override {redis: {condition: service_healthy}}

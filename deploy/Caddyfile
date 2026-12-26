@@ -14,8 +14,10 @@
 	}
 }
 
-# How every API request reaches the gateway.
+# How every API request reaches the gateway: one, or several app servers' gateways
+# (GATEWAYS, space-separated), each request to the one with the fewest in flight.
 (to_gateway) {
+	lb_policy least_conn
 	header_up X-Forwarded-For {remote_host}
 	# Arrival time, so the gateway can shed requests that queued too long.
 	header_up X-Request-Start "t={time.now.unix_ms}"
@@ -56,17 +58,17 @@
 	# each page about once a second per edge, and the gateway answers them from Redis.
 	@uncapped expression `path('/api/checkout', '/api/v1/checkout', '/api/payments/webhook', '/api/v1/payments/webhook') || (method('GET') && path('/api/stores/*/products', '/api/v1/stores/*/products'))`
 	handle @uncapped {
-		reverse_proxy gateway:3000 {
+		reverse_proxy {$GATEWAYS:gateway:3000} {
 			import to_gateway
 		}
 	}
 
 	# Everything else (reserves above all) may wait for the gateway only up to a cap.
-	# Beyond 256 requests in flight, Caddy refuses at once (503 below, sent as 429)
+	# Beyond 256 requests in flight (per gateway), Caddy refuses at once (503 below, sent as 429)
 	# instead of holding the request. Holding them was unbounded: a 10,500-buyer rush
 	# grew Caddy to 728 MB, pushed the server into swap, and stalled everything.
 	handle {
-		reverse_proxy gateway:3000 {
+		reverse_proxy {$GATEWAYS:gateway:3000} {
 			import to_gateway
 			unhealthy_request_count {$GATEWAY_MAX_INFLIGHT:256}
 		}

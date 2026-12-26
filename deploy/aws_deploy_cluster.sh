@@ -5,6 +5,8 @@
 # address): Caddy, Redis, metrics, logs, Grafana, the copilot. See docker-compose.role-*.yml.
 # SSH_PROXY, if set, is the ProxyCommand for every server, with %i for the instance id
 # (e.g. an EC2 Instance Connect endpoint).
+# APP2_INSTANCE, if set, is a second app server running the same services: Caddy spreads
+# requests over both gateways, and each server's gateway calls its own services.
 #
 # The first run on a server that used to run everything (aws_deploy.sh) moves its data:
 # if machine 1's database is empty, the edge server's Postgres is copied to it, and the
@@ -28,10 +30,14 @@ ssh_cmd() {  # instance-id address
 ssh_cmd "$EDGE_INSTANCE" "$IP"; EDGE=("${SSH_WORDS[@]}")
 ssh_cmd "$DB_INSTANCE" "$DB_IP"; DB=("${SSH_WORDS[@]}")
 ssh_cmd "$APP_INSTANCE" "$APP_IP"; APP=("${SSH_WORDS[@]}")
+APP2_IP=""; APPS=(APP)
+if [ -n "${APP2_INSTANCE:-}" ]; then
+  APP2_IP=$(private_ip "$APP2_INSTANCE"); ssh_cmd "$APP2_INSTANCE" "$APP2_IP"; APP2=("${SSH_WORDS[@]}"); APPS+=(APP2)
+fi
 BASE="sudo docker compose -f docker-compose.yml -f docker-compose.prod.yml"
-echo "== edge $EDGE_IP ($IP), db $DB_IP, app $APP_IP"
+echo "== edge $EDGE_IP ($IP), db $DB_IP, app $APP_IP${APP2_IP:+ and $APP2_IP}"
 
-for name in EDGE DB APP; do
+for name in EDGE DB "${APPS[@]}"; do
   declare -n box=$name
   for _ in $(seq 1 60); do "${box[@]}" test -f .bootstrap-done 2>/dev/null && break; sleep 10; done
   "${box[@]}" test -f .bootstrap-done || { echo "$name: first-boot setup never finished" >&2; exit 1; }
@@ -39,9 +45,9 @@ for name in EDGE DB APP; do
 done
 
 echo "== settings (.env) on the edge server, copied to the others"
-"${EDGE[@]}" bash -s -- "$HOST" "${PUBLIC_URL:-}" "$EDGE_IP" "$DB_IP" "$APP_IP" <<'REMOTE'
+"${EDGE[@]}" bash -s -- "$HOST" "${PUBLIC_URL:-}" "$EDGE_IP" "$DB_IP" "$APP_IP" "$APP2_IP" <<'REMOTE'
 set -euo pipefail
-HOST="$1"; PUBLIC_URL="$2"; EDGE_IP="$3"; DB_IP="$4"; APP_IP="$5"
+HOST="$1"; PUBLIC_URL="$2"; EDGE_IP="$3"; DB_IP="$4"; APP_IP="$5"; APP2_IP="$6"
 cd ~/app
 if [ ! -f .env ]; then
   # Secrets are generated on the servers and never leave them.
@@ -54,12 +60,20 @@ grep -q '^EVAL_ENABLED=1' .env || echo "EVAL_ENABLED=1" >> .env
 grep -q '^OPS_TOKEN=[0-9a-f]\{48\}$' .env || { sed -i '/^OPS_TOKEN=/d' .env; echo "OPS_TOKEN=$(openssl rand -hex 24)" >> .env; }
 grep -q '^GRAFANA_ADMIN_PASSWORD=[0-9a-f]\{24\}$' .env || { sed -i '/^GRAFANA_ADMIN_PASSWORD=/d' .env; echo "GRAFANA_ADMIN_PASSWORD=$(openssl rand -hex 12)" >> .env; }
 PUBLIC="${PUBLIC_URL:-https://$HOST}"
-sed -i '/^GRAFANA_ROOT_URL=/d; /^EDGE_PRIVATE_IP=/d; /^DB_PRIVATE_IP=/d; /^APP_PRIVATE_IP=/d' .env
+sed -i '/^GRAFANA_ROOT_URL=/d; /^EDGE_PRIVATE_IP=/d; /^DB_PRIVATE_IP=/d; /^APP_PRIVATE_IP=/d; /^GATEWAYS=/d' .env
 printf 'GRAFANA_ROOT_URL=%s\nEDGE_PRIVATE_IP=%s\nDB_PRIVATE_IP=%s\nAPP_PRIVATE_IP=%s\n' "${PUBLIC%/}/grafana/" "$EDGE_IP" "$DB_IP" "$APP_IP" >> .env
+# Caddy's gateways, and Prometheus's targets on the second app server (by address).
+mkdir -p ops/extra-targets && rm -f ops/extra-targets/*.json
+if [ -n "$APP2_IP" ]; then
+  echo "GATEWAYS=gateway:3000 $APP2_IP:3000" >> .env
+  printf '[%s]\n' "$(for sp in gateway:3000 catalog:3001 inventory:3002 checkout:3003 payment-mock:3004 notifier:3006; do
+    printf '{"targets":["%s:%s"],"labels":{"service":"%s"}},' "$APP2_IP" "${sp#*:}" "${sp%%:*}"; done | sed 's/,$//')" > ops/extra-targets/app2.json
+fi
 REMOTE
-for name in DB APP; do  # server to server: the secrets are never printed or stored here
+for name in DB "${APPS[@]}"; do  # server to server: the secrets are never printed or stored here
   declare -n box=$name
-  "${EDGE[@]}" cat app/.env | "${box[@]}" 'install -m 600 /dev/stdin app/.env'
+  own=$APP_IP; [ "$name" = APP2 ] && own=$APP2_IP  # each app server publishes its ports on its own address
+  "${EDGE[@]}" cat app/.env | sed "s/^APP_PRIVATE_IP=.*/APP_PRIVATE_IP=$own/" | "${box[@]}" 'install -m 600 /dev/stdin app/.env'
 done
 
 echo "== machine 1: Postgres"
@@ -75,9 +89,12 @@ if "${EDGE[@]}" "sudo docker ps -q -f name=app-postgres-1 | grep -q ." \
   "${DB[@]}" "sudo docker exec app-postgres-1 psql -U postgres -d blinkut -c 'ANALYZE'" >/dev/null
 fi
 
-echo "== machine 2: the services"
-# The services' image is built once, by "migrate" (see docker-compose.yml).
-"${APP[@]}" "cd ~/app && $BASE -f docker-compose.role-app.yml build migrate && $BASE -f docker-compose.role-app.yml up -d gateway catalog inventory checkout payment-mock notifier vector && sudo docker image prune -f >/dev/null"
+for name in "${APPS[@]}"; do  # one after the other: each runs the (idempotent) migrations first
+  declare -n box=$name
+  echo "== $name: the services"
+  # The services' image is built once, by "migrate" (see docker-compose.yml).
+  "${box[@]}" "cd ~/app && $BASE -f docker-compose.role-app.yml build migrate && $BASE -f docker-compose.role-app.yml up -d gateway catalog inventory checkout payment-mock notifier vector && sudo docker image prune -f >/dev/null"
+done
 
 echo "== machine 3: edge"
 "${EDGE[@]}" bash -s <<'REMOTE'

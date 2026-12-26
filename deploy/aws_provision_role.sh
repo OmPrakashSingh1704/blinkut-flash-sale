@@ -14,7 +14,7 @@ cd "$(dirname "$0")/.."
 AWS="${AWS:-aws}"
 export AWS_DEFAULT_REGION="${AWS_REGION:-ap-southeast-2}"
 ROLE="${1:?usage: aws_provision_role.sh db|app}"
-case "$ROLE" in db|app) ;; *) echo "role must be db or app" >&2; exit 1 ;; esac
+case "$ROLE" in db|app|app2) ;; *) echo "role must be db, app or app2" >&2; exit 1 ;; esac  # app2: a second app server
 TYPE="${INSTANCE_TYPE:-t3.small}"
 TAG="Key=Project,Value=blinkut-$ROLE"
 say() { echo "== $*" >&2; }

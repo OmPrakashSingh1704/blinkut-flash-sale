@@ -5,8 +5,9 @@
 # "postgres" at machine 1 and "redis" and "loki" at machine 3. Ports are published on the
 # private address only, for Caddy (gateway) and Prometheus (every service's /metrics).
 #
-# Postgres allows 150 connections. Pools, per process: catalog 15, inventory 2 x 25,
-# checkout 2 x 20, notifier 5, and the copilot on machine 3 5 = 115.
+# Up to two app servers (aws_deploy_cluster.sh, APP2_INSTANCE), each running all of this.
+# Postgres allows 150 connections. Pools per app server: catalog 8, inventory 2 x 14,
+# checkout 2 x 14, notifier 3 = 67; two servers and the copilot's 5 = 139.
 
 x-remote: &remote ["postgres:${DB_PRIVATE_IP}", "redis:${EDGE_PRIVATE_IP}"]
 
@@ -21,14 +22,17 @@ services:
     depends_on: !override {migrate: {condition: service_completed_successfully}}
     ports: !override ["${APP_PRIVATE_IP}:3000:3000"]
   catalog:
+    environment: { PG_POOL_MAX: "8" }
     extra_hosts: *remote
     depends_on: !override {migrate: {condition: service_completed_successfully}}
     ports: ["${APP_PRIVATE_IP}:3001:3001"]
   inventory:
+    environment: { PG_POOL_MAX: "14" }
     extra_hosts: *remote
     depends_on: !override {migrate: {condition: service_completed_successfully}}
     ports: ["${APP_PRIVATE_IP}:3002:3002"]
   checkout:
+    environment: { PG_POOL_MAX: "14" }
     extra_hosts: *remote
     depends_on: !override {migrate: {condition: service_completed_successfully}}
     ports: ["${APP_PRIVATE_IP}:3003:3003"]
@@ -38,6 +42,7 @@ services:
     ports: ["${APP_PRIVATE_IP}:3004:3004"]
     deploy: { resources: { limits: { memory: 192m } } }
   notifier:
+    environment: { PG_POOL_MAX: "3" }
     extra_hosts: *remote
     depends_on: !override {migrate: {condition: service_completed_successfully}}
     ports: ["${APP_PRIVATE_IP}:3006:3006"]
