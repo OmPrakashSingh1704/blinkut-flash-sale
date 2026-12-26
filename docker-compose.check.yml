@@ -1,0 +1,41 @@
+# Override for automated checks: short timeouts and low limits, so the slow paths
+# (payment timeout, hold expiry, waiting room) can be exercised in seconds.
+#   docker compose -f docker-compose.yml -f docker-compose.check.yml up -d --build
+x-check-env: &check-env
+  EVAL_ENABLED: "1"
+  RESERVATION_TTL_SECONDS: "4"
+  PAYMENT_TIMEOUT_SECONDS: "4"
+  HOLD_MARGIN_SECONDS: "2"
+  SAGA_SWEEP_INTERVAL_S: "1"
+  PAY_FAIL_RATE: "0"
+  PAY_DROP_RATE: "0"
+  PAY_DUPLICATE_RATE: "1"
+  PAY_MIN_DELAY_S: "0.2"
+  PAY_MAX_DELAY_S: "0.6"
+  FLASH_ADMIT_PER_S: "20"
+  FLASH_ADMIT_BURST: "20"
+  USER_RATE_PER_S: "5"
+  USER_BURST: "10"
+
+services:
+  gateway:
+    environment:
+      <<: *check-env
+      CATALOG_URL: http://catalog:3001
+      INVENTORY_URL: http://inventory:3002
+      CHECKOUT_URL: http://checkout:3003
+  catalog:
+    environment: *check-env
+  inventory:
+    environment: *check-env
+  checkout:
+    environment:
+      <<: *check-env
+      CATALOG_URL: http://catalog:3001
+      INVENTORY_URL: http://inventory:3002
+      PAYMENT_URL: http://payment-mock:3004
+      CHECKOUT_URL: http://checkout:3003
+  payment-mock:
+    environment: *check-env
+  notifier:
+    environment: *check-env
