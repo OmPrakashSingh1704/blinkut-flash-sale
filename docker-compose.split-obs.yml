@@ -1,0 +1,29 @@
+# Two-server production, the second server: the payment provider stand-in (with its own
+# Redis, its idempotency store), Prometheus, Loki, Grafana, and Vector for this server's
+# logs. Use after docker-compose.prod.yml and start only these services:
+#   docker compose -f docker-compose.yml -f docker-compose.prod.yml -f docker-compose.split-obs.yml \
+#     up -d payment-mock redis prometheus loki grafana vector
+# The app server's services keep their usual names here; extra_hosts points them at its
+# private address (APP_PRIVATE_IP in .env).
+
+services:
+  payment-mock:
+    depends_on: !override
+      redis: {condition: service_healthy}
+    ports: ["${OBS_PRIVATE_IP}:3004:3004"]
+    extra_hosts: ["checkout:${APP_PRIVATE_IP}"]  # where webhooks go
+
+  prometheus:
+    ports: !override ["127.0.0.1:9090:9090", "${OBS_PRIVATE_IP}:9090:9090"]  # the copilot queries it
+    extra_hosts:
+      - "gateway:${APP_PRIVATE_IP}"
+      - "catalog:${APP_PRIVATE_IP}"
+      - "inventory:${APP_PRIVATE_IP}"
+      - "checkout:${APP_PRIVATE_IP}"
+      - "notifier:${APP_PRIVATE_IP}"
+
+  loki:
+    ports: ["${OBS_PRIVATE_IP}:3100:3100"]  # Vector and the copilot on the app server
+
+  grafana:
+    ports: !override ["${OBS_PRIVATE_IP}:3000:3000"]  # served at /grafana by the app server's Caddy

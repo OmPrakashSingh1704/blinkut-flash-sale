@@ -1,0 +1,37 @@
+# Two-server production, the app server. Use after docker-compose.prod.yml:
+#   docker compose -f docker-compose.yml -f docker-compose.prod.yml -f docker-compose.split-app.yml up -d
+# The payment provider stand-in and the metrics and log stores run on the second server
+# (docker-compose.split-obs.yml), so this server's two cores serve only the shop.
+# Containers keep their usual names for those services; extra_hosts points the names at
+# the other server's private address (OBS_PRIVATE_IP in .env).
+# Ports are published on the private address only, and the "blinkut-internal" security
+# group lets only the two servers reach them.
+
+x-obs: &obs
+  profiles: ["on-obs-server"]  # never started here
+
+services:
+  payment-mock: *obs
+  prometheus: *obs
+  loki: *obs
+  grafana: *obs
+
+  gateway:
+    ports: !override ["${APP_PRIVATE_IP}:3000:3000"]  # scraped by Prometheus
+  catalog:
+    ports: ["${APP_PRIVATE_IP}:3001:3001"]
+  inventory:
+    ports: ["${APP_PRIVATE_IP}:3002:3002"]
+  checkout:
+    ports: ["${APP_PRIVATE_IP}:3003:3003"]  # metrics, and payment webhooks from the provider
+    extra_hosts: ["payment-mock:${OBS_PRIVATE_IP}"]
+  notifier:
+    ports: ["${APP_PRIVATE_IP}:3006:3006"]
+
+  caddy:
+    extra_hosts: ["grafana:${OBS_PRIVATE_IP}"]
+  ops:
+    extra_hosts: ["prometheus:${OBS_PRIVATE_IP}", "loki:${OBS_PRIVATE_IP}"]
+  vector:
+    depends_on: !reset []
+    extra_hosts: ["loki:${OBS_PRIVATE_IP}"]
