@@ -107,7 +107,7 @@ class CatalogCache(metaclass=Singleton):
         try:
             await redis.client.incr(keys.version(store_id))
         except Exception:
-            pass  # the short TTL bounds staleness
+            pass  # the page TTL (CATALOG_CACHE_TTL_MS) bounds staleness
 
     async def invalidate_all(self) -> None:
         try:

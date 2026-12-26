@@ -58,9 +58,16 @@ run() {
   local ids=($(cat "$STATE")) out="loadtest/results/$(date +%Y%m%d-%H%M%S)"
   local workers=$(( ${#ids[@]} * PROCS )) per=$(( users / (${#ids[@]} * PROCS) ))
   mkdir -p "$out"
-  echo "seeding $stock units and $users buyers on $HOST"
-  curl -fsS -X POST "$HOST/api/eval/setup" -H 'content-type: application/json' --max-time 300 \
-    -d "{\"store_id\":\"store_1\",\"product_id\":\"flash_$(date +%H%M%S)\",\"stock\":$stock,\"users\":$users}" > "$out/seed.json"
+  if [ -n "${SEED_FILE:-}" ]; then  # reuse an earlier run's items and buyers
+    cp "$SEED_FILE" "$out/seed.json"
+  elif [ "${SCENARIO:-hot}" = wide ]; then  # the brief's sale: STORES x PRODUCTS items, STOCK units each
+    ${PYTHON:-python} loadtest/seed_catalog.py --host "$HOST" --stores "${STORES:-500}" --products "${PRODUCTS:-20}" \
+      --stock "$stock" --users "$users" --prefix "w$(date +%H%M)" --out "$out/seed.json"
+  else  # one hot item
+    echo "seeding $stock units and $users buyers on $HOST"
+    curl -fsS -X POST "$HOST/api/eval/setup" -H 'content-type: application/json' --max-time 300 \
+      -d "{\"store_id\":\"store_1\",\"product_id\":\"flash_$(date +%H%M%S)\",\"stock\":$stock,\"users\":$users}" > "$out/seed.json"
+  fi
   python -c "import json,sys; d=json.load(open(sys.argv[1])); print('item', d['store_id'], d['product_id'], len(d['users']), 'buyers')" "$out/seed.json"
 
   for id in "${ids[@]}"; do
@@ -73,7 +80,7 @@ run() {
     local cmds=""
     for p in $(seq 0 $((PROCS - 1))); do
       cmds+="TOKENS_FILE=seed.json TOKEN_OFFSET=$((w * per)) TOKEN_COUNT=$per STOCK=$stock RESULT_FILE=result_$w.json "
-      cmds+="nohup /opt/locust/bin/locust -f locustfile.py --headless -u $per -r $(( spawn / workers + 1 )) -t $duration "
+      cmds+="nohup /opt/locust/bin/locust -f locustfile.py ${USER_CLASS:-Buyer} --headless -u $per -r $(( spawn / workers + 1 )) -t $duration "
       cmds+="--host $HOST --only-summary --stop-timeout 10 > run_$w.log 2>&1 & "
       w=$((w + 1))
     done

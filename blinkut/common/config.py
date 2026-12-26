@@ -63,7 +63,10 @@ class Settings(metaclass=Singleton):
         self.sweep_interval_s = _float("SWEEP_INTERVAL_S", 1)
 
         # Catalog
-        self.catalog_cache_ttl_ms = _int("CATALOG_CACHE_TTL_MS", 2_000)
+        # A store's pages are retired at once by a version bump on every stock change, so
+        # this TTL only bounds staleness if a bump is lost. At 2 s, 500 busy stores meant
+        # ~126 needless rebuilds a second, which crowded out reserves under load.
+        self.catalog_cache_ttl_ms = _int("CATALOG_CACHE_TTL_MS", 15_000)
         self.catalog_max_page = _int("CATALOG_MAX_PAGE", 200)
         self.default_price_paise = _int("DEFAULT_PRICE_PAISE", 9900)
 

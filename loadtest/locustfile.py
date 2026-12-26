@@ -21,6 +21,7 @@ import json
 
 import itertools
 import os
+import random
 import uuid
 from collections import Counter
 
@@ -36,6 +37,7 @@ PRODUCT_ID = os.environ.get("PRODUCT_ID", f"flash_{uuid.uuid4().hex[:6]}")
 OUTCOME = "OUTCOME"  # marker entries for reserve results; excluded from latency and throughput
 _tokens: list[str] = []
 _next = itertools.count()
+_wide: dict = {}  # stores and products of the many-item scenario (loadtest/seed_catalog.py)
 
 
 @events.test_start.add_listener
@@ -47,6 +49,8 @@ def seed(environment, **_):
         with open(os.environ["TOKENS_FILE"], encoding="utf-8") as f:
             seeded = json.load(f)
         STORE_ID, PRODUCT_ID = seeded["store_id"], seeded["product_id"]
+        if seeded.get("scenario") == "wide":
+            _wide.update(seeded)
         start = int(os.environ.get("TOKEN_OFFSET", 0))
         count = int(os.environ.get("TOKEN_COUNT", len(seeded["users"])))
         _tokens.extend(u["token"] for u in seeded["users"][start:start + count])
@@ -131,6 +135,72 @@ class Buyer(FastHttpUser):
             if not backoff:
                 return
             gevent.sleep(backoff)
+
+
+class WideBuyer(FastHttpUser):
+    """The brief's sale: many stores and products, a few units each. Each buyer keeps
+    shopping: opens a store's product page, reserves something the page shows in stock,
+    checks out, and polls the order until it settles. Far more of this reaches the
+    server than one hot item: hundreds of distinct pages, reserves spread over many
+    stock rows, and order reads, which are private and never cached.
+
+    Run with the class name: locust -f loadtest/locustfile.py WideBuyer ..."""
+    wait_time = between(0.05, 0.2)
+
+    def on_start(self):
+        self.headers = {"Authorization": f"Bearer {_tokens[next(_next) % len(_tokens)]}"}
+
+    @task
+    def shop(self):
+        store = random.choice(_wide["stores"])
+        in_stock: list[str] = []
+        with self.client.get(f"/api/stores/{store}/products?limit=50", name="GET products",
+                             catch_response=True) as r:
+            backoff = _shed_or_check(r, 200)
+            if r.status_code == 200:
+                in_stock = [p["product_id"] for p in r.json()["products"] if p.get("in_stock")]
+        if backoff or not in_stock:  # shed, or this store is sold out: try another
+            gevent.sleep(backoff)
+            return
+
+        with self.client.post("/api/cart/reserve", headers=self.headers, catch_response=True, name="POST reserve",
+                              json={"store_id": store, "product_id": random.choice(in_stock), "qty": 1}) as r:
+            if r.status_code == 201:
+                _outcome("reserve 201")
+                reservation_id = r.json()["reservation_id"]
+            else:
+                if r.status_code == 409:
+                    r.success()  # the page was a moment old: sold out is a correct answer
+                    _outcome("reserve 409")
+                elif r.status_code == 429:
+                    r.success()
+                    _outcome("reserve 429")
+                    gevent.sleep(_retry_after(r))
+                else:
+                    r.failure(f"unexpected {r.status_code}")
+                return
+
+        key, order_id = str(uuid.uuid4()), None
+        for _ in range(5):
+            with self.client.post("/api/checkout", name="POST checkout", catch_response=True,
+                                  json={"reservation_id": reservation_id},
+                                  headers={**self.headers, "Idempotency-Key": key}) as c:
+                backoff = _shed_or_check(c, 200, 201)
+                if c.status_code in (200, 201):
+                    order_id = c.json()["id"]
+            if not backoff:
+                break
+            gevent.sleep(backoff)
+        for _ in range(6):  # the payment webhook lands 0.5-3 s later
+            if order_id is None:
+                break
+            gevent.sleep(1)
+            with self.client.get(f"/api/orders/{order_id}", headers=self.headers, name="GET order",
+                                 catch_response=True) as o:
+                _shed_or_check(o, 200)
+                if o.status_code == 200 and o.json()["status"] in ("CONFIRMED", "CANCELLED"):
+                    _outcome(f"order {o.json()['status']}")
+                    break
 
 
 def _real(stats) -> StatsEntry:
