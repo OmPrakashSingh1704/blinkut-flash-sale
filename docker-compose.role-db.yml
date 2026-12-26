@@ -5,7 +5,9 @@
 
 services:
   postgres:
-    command: ["postgres", "-c", "max_connections=150", "-c", "shared_buffers=512MB",
-              "-c", "effective_cache_size=1GB", "-c", "work_mem=4MB"]
+    # Sized for a 4 GB machine (c7i-flex.large): a quarter for shared buffers, the
+    # page cache counted as the rest.
+    command: ["postgres", "-c", "max_connections=150", "-c", "shared_buffers=1GB",
+              "-c", "effective_cache_size=3GB", "-c", "work_mem=4MB"]
     ports: ["${DB_PRIVATE_IP}:5432:5432"]
-    deploy: { resources: { limits: { memory: 1400m } } }
+    deploy: { resources: { limits: { memory: 3200m } } }

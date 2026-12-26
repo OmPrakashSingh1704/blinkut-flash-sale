@@ -45,22 +45,23 @@ uv run python -m blinkut.notifier.main
 
 **Live:** https://d2g91dbyo2ja5t.cloudfront.net (CloudFront; the server is also reachable directly at https://13-55-167-159.sslip.io). Dashboard: https://d2g91dbyo2ja5t.cloudfront.net/grafana/ (read-only, no login). Ops copilot (MCP): https://d2g91dbyo2ja5t.cloudfront.net/mcp, with the `OPS_TOKEN` from the server's `.env`.
 
-Three `t3.small` servers in `ap-southeast-2` (the only region this account's organization allows), running the same Compose stack split by role:
+Four servers in `ap-southeast-2` (the only region this account's organization allows), running the same Compose stack split by role:
 
 | Machine | Runs | Compose override |
 |---|---|---|
-| 1. db | Postgres alone | `docker-compose.role-db.yml` |
-| 2. app | gateway, catalog, inventory, checkout, payment mock, notifier (2 processes each for the busy ones) | `docker-compose.role-app.yml` |
-| 3. edge (public address) | Caddy (automatic HTTPS on an `sslip.io` name for the Elastic IP), Redis, Prometheus, Loki, Grafana, the ops copilot | `docker-compose.role-edge.yml` |
+| 1. db (`c7i-flex.large`, 2 vCPU, 4 GB) | Postgres alone | `docker-compose.role-db.yml` |
+| 2. app × 2 (`m7i-flex.large`, 2 vCPU, 8 GB each) | gateway, catalog, inventory, checkout, payment mock, notifier (2 processes each for the busy ones); Caddy sends each request to the gateway with fewer in flight, and each gateway calls its own server's services | `docker-compose.role-app.yml` |
+| 3. edge (`t3.small`, public address) | Caddy (automatic HTTPS on an `sslip.io` name for the Elastic IP), Redis, Prometheus, Loki, Grafana, the ops copilot | `docker-compose.role-edge.yml` |
 
-Containers keep their service names; `extra_hosts` points them at the other machines' private addresses. Only the three servers can reach each other (security group `blinkut-internal`); machines 1 and 2 take no traffic from the internet. With the AWS CLI configured:
+Containers keep their service names; `extra_hosts` points them at the other machines' private addresses. Only these servers can reach each other (security group `blinkut-internal`); the database and app servers take no traffic from the internet. With the AWS CLI configured:
 
 ```bash
 IP=$(bash deploy/aws_provision.sh)        # key pair, web security group, the edge server, Elastic IP (re-runnable)
-DB=$(bash deploy/aws_provision_role.sh db)
-APP=$(bash deploy/aws_provision_role.sh app)
-EDGE_INSTANCE=<edge instance id> DB_INSTANCE=$DB APP_INSTANCE=$APP \
-  bash deploy/aws_deploy_cluster.sh "$IP"  # pull main, generate secrets, start all three, wait for HTTPS
+DB=$(INSTANCE_TYPE=c7i-flex.large bash deploy/aws_provision_role.sh db)
+APP=$(INSTANCE_TYPE=m7i-flex.large bash deploy/aws_provision_role.sh app)
+APP2=$(INSTANCE_TYPE=m7i-flex.large bash deploy/aws_provision_role.sh app2)  # optional second app server
+EDGE_INSTANCE=<edge instance id> DB_INSTANCE=$DB APP_INSTANCE=$APP APP2_INSTANCE=$APP2 \
+  bash deploy/aws_deploy_cluster.sh "$IP"  # pull main, generate secrets, start every server, wait for HTTPS
 uv run python scripts/system_check.py --base-url "https://${IP//./-}.sslip.io"
 ```
 

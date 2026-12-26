@@ -31,11 +31,13 @@ services:
     tmpfs: ["/tmp/prom:mode=1777"]
 
   postgres:
+    restart: unless-stopped  # back after a reboot, like the services
     command: ["postgres", "-c", "max_connections=150", "-c", "shared_buffers=128MB",
               "-c", "effective_cache_size=384MB", "-c", "work_mem=4MB"]
     deploy: { resources: { limits: { memory: 512m } } }
 
   redis:
+    restart: unless-stopped  # back after a reboot, like the services
     command: ["redis-server", "--appendonly", "yes", "--maxmemory", "200mb", "--maxmemory-policy", "noeviction"]
     deploy: { resources: { limits: { memory: 256m } } }
 
@@ -63,6 +65,7 @@ services:
   notifier:     { environment: { PG_POOL_MAX: "5" }, deploy: { resources: { limits: { memory: 128m } } } }
 
   prometheus:
+    restart: unless-stopped
     ports: !override ["127.0.0.1:9090:9090"]
     deploy: { resources: { limits: { memory: 256m } } }
 
