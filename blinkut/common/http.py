@@ -5,6 +5,7 @@ import asyncio
 import hmac
 import json as jsonlib
 import os
+import random
 import time
 import uuid
 from collections.abc import Awaitable, Callable
@@ -244,6 +245,7 @@ class ObserveMiddleware:
         started = loop.time()
         path = scope["path"]
         status = 500
+        shed = False
         extra = [(b"x-correlation-id", cid.encode("latin-1")), (b"api-version", self.api_version)]
 
         async def send_with_headers(message) -> None:
@@ -266,14 +268,15 @@ class ObserveMiddleware:
                 # Already waited too long: the client may have given up. Answer now, cheaply,
                 # and spend the CPU on requests that can still be served in time.
                 metrics.shed.labels("queue_time").inc()
-                await reply(429, _OVERLOADED, [(b"retry-after", b"1")])
+                shed = True
+                await reply(429, _OVERLOADED, [(b"retry-after", spread_retry_after())])
             elif self.internal_auth and path not in self.open_paths \
                     and not hmac.compare_digest(found.get(b"x-internal-token", b""), self.token):
                 await reply(401, _UNAUTHORIZED)
             else:
                 await self.app(scope, receive, send_with_headers)
         finally:
-            route = getattr(scope.get("route"), "path", "unmatched")
+            route = "(shed)" if shed else getattr(scope.get("route"), "path", "unmatched")
             if route not in ("/metrics", "/healthz"):
                 elapsed = loop.time() - started
                 metrics.http_duration.labels(settings.service_name, scope["method"], route, str(status)).observe(elapsed)
@@ -281,6 +284,12 @@ class ObserveMiddleware:
                     log.info("request", method=scope["method"], route=route, status=status,
                              ms=round(elapsed * 1000, 1))
             correlation_id.reset(context_token)
+
+
+def spread_retry_after(low: int = 2, high: int = 6) -> bytes:
+    """Retry-After for overload: random, so refused clients come back spread over a
+    few seconds instead of in one wave the next second (a retry storm)."""
+    return str(random.randint(low, high)).encode()
 
 
 def create_app(title: str, *, internal_auth: bool = True, use_db: bool = True,

@@ -111,7 +111,15 @@ class QueueTimeShedding(unittest.TestCase):
                              json={"store_id": "s", "product_id": "p", "qty": 1})
         self.assertEqual(r.status_code, 429)
         self.assertEqual(r.json()["error"], "OVERLOADED")
-        self.assertEqual(r.headers["retry-after"], "1")
+        self.assertIn(int(r.headers["retry-after"]), range(2, 7))
+
+    def test_shed_clients_are_told_different_retry_times(self):
+        """A crowd refused together must not come back together (a retry storm)."""
+        stale = self.now_ms() - settings.shed_queue_ms - 1000
+        waits = {self.client.post("/api/v1/cart/reserve", headers={"x-request-start": f"t={stale}"},
+                                  json={"store_id": "s", "product_id": "p", "qty": 1}).headers["retry-after"]
+                 for _ in range(40)}
+        self.assertGreaterEqual(len(waits), 3)
 
     def test_fresh_or_missing_stamp_is_served(self):
         for headers in ({"x-request-start": f"t={self.now_ms()}"}, {}, {"x-request-start": "garbage"}):

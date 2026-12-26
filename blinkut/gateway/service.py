@@ -1,12 +1,13 @@
 """Gateway logic: authentication, rate limits, the flash-sale waiting room,
 backpressure, forwarding, and the eval setup hook. Holds no state of its own."""
 
+import random
 import uuid
 
 from fastapi.responses import Response
 
 from ..common.config import settings
-from ..common.http import HttpError, UpstreamResponse, service_client
+from ..common.http import HttpError, UpstreamResponse, service_client, spread_retry_after
 from ..common.log import log
 from ..common.metrics import metrics
 from ..common.redisx import redis
@@ -54,7 +55,8 @@ class RateLimiter(metaclass=Singleton):
             return  # fail open: Postgres still guarantees zero oversell
         if not allowed:
             metrics.shed.labels(reason).inc()
-            retry_after = max(1, -(-int(wait_ms) // 1000))
+            # The bucket's wait plus jitter, so a crowd refused together doesn't return together.
+            retry_after = max(1, -(-int(wait_ms) // 1000)) + random.randint(0, 2)
             raise HttpError(429, "TOO_MANY_REQUESTS", f"Slow down ({reason})",
                             headers={"Retry-After": str(retry_after)})
 
@@ -86,7 +88,7 @@ class UpstreamProxy(metaclass=Singleton):
                       params=None, timeout: float = 3.0) -> Response:
         if self._inflight >= settings.max_inflight:
             metrics.shed.labels("backpressure").inc()
-            raise HttpError(429, "OVERLOADED", headers={"Retry-After": "1"})
+            raise HttpError(429, "OVERLOADED", headers={"Retry-After": spread_retry_after().decode()})
         self._inflight += 1
         try:
             r = await service_client.call(base, path, method=method, json=json, headers=headers,

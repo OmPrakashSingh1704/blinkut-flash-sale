@@ -35,8 +35,8 @@
 		}
 	}
 
-	log {
-		output stdout
-		format json
-	}
+	# No access log: one JSON line per request cost more CPU (in Caddy, and in Vector
+	# shipping it) than refusing an excess request. The gateway logs failures with
+	# their correlation id, and its metrics count every request. Caddy's own errors
+	# still go to stdout.
 }

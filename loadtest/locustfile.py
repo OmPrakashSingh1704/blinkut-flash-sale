@@ -10,7 +10,14 @@ At the end it prints requests per second, p95 and error rate over real HTTP
 requests only, and the reserve outcomes. Oversell is checked against the
 database with loadtest/verify_oversell.sql (psql -v store=... -v product=...).
 Env: STOCK (default 500), STORE_ID, PRODUCT_ID, EVAL_USERS (default 2000).
+
+Several load machines: seed once with loadtest/aws_loadgen.sh (it writes the
+item and the buyers' tokens to a file), then each machine runs with
+TOKENS_FILE=<that file> and its own TOKEN_OFFSET / TOKEN_COUNT, so no machine
+resets the stock or shares a buyer with another.
 """
+
+import json
 
 import itertools
 import os
@@ -33,7 +40,17 @@ _next = itertools.count()
 
 @events.test_start.add_listener
 def seed(environment, **_):
+    global STORE_ID, PRODUCT_ID
     if _tokens:
+        return
+    if os.environ.get("TOKENS_FILE"):
+        with open(os.environ["TOKENS_FILE"], encoding="utf-8") as f:
+            seeded = json.load(f)
+        STORE_ID, PRODUCT_ID = seeded["store_id"], seeded["product_id"]
+        start = int(os.environ.get("TOKEN_OFFSET", 0))
+        count = int(os.environ.get("TOKEN_COUNT", len(seeded["users"])))
+        _tokens.extend(u["token"] for u in seeded["users"][start:start + count])
+        print(f"using {STORE_ID}/{PRODUCT_ID}, buyers {start}..{start + len(_tokens) - 1}")
         return
     r = requests.post(f"{environment.host}/api/eval/setup", timeout=120, json={
         "store_id": STORE_ID, "product_id": PRODUCT_ID, "stock": STOCK,
@@ -145,3 +162,10 @@ def report(environment, **_):
         "oversell          check with loadtest/verify_oversell.sql",
     ]
     print("\n".join(lines))
+    if os.environ.get("RESULT_FILE"):  # raw numbers, merged across machines by loadtest/merge_results.py
+        with open(os.environ["RESULT_FILE"], "w", encoding="utf-8") as f:
+            json.dump({"requests": real.num_requests, "failures": real.num_failures,
+                       "start": real.start_time, "end": real.last_request_timestamp,
+                       "response_times": real.response_times,
+                       "errors": {f"{e.method} {e.name}: {e.error}": e.occurrences for e in stats.errors.values()},
+                       "outcomes": dict(outcomes)}, f)
