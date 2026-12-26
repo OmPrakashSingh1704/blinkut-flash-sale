@@ -14,6 +14,7 @@ from ..common.consumer import StreamConsumer
 from ..common.db import db
 from ..common.events import INVENTORY_STREAM
 from ..common.http import HttpError
+from ..common.page_cache import page_cache_keys as keys, page_cache_reader
 from ..common.redisx import redis
 from ..common.singleflight import SingleFlight
 from ..common.singleton import Singleton
@@ -46,30 +47,19 @@ class CatalogCache(metaclass=Singleton):
     def __init__(self) -> None:
         self._flight = SingleFlight()
 
-    @staticmethod
-    def _version_key(store_id: str) -> str:
-        return f"catalog:ver:{store_id}"
-
-    @staticmethod
-    def _page_id(store_id: str, limit: int, cursor: str | None) -> str:
-        return f"{store_id}:{limit}:{cursor or ''}"
-
     async def get_or_load(self, store_id: str, limit: int, cursor: str | None,
                           loader: Callable[[], Awaitable[str]]) -> tuple[str, str]:
         """Returns the page body and where it came from: HIT, STALE or MISS."""
-        page_id = self._page_id(store_id, limit, cursor)
         try:
-            version = await redis.client.get(self._version_key(store_id)) or "0"
-            fresh_key = f"catalog:page:{version}:{page_id}"
-            cached = await redis.client.get(fresh_key)
+            fresh_key, page_id, cached = await page_cache_reader.read_fresh(store_id, limit, cursor)
             if cached:
                 return cached, "HIT"
         except Exception:
-            return await self._flight.do(page_id, loader), "MISS"
+            return await self._flight.do(keys.page_id(store_id, limit, cursor), loader), "MISS"
         return await self._flight.do(fresh_key, lambda: self._rebuild(fresh_key, page_id, loader))
 
     async def _rebuild(self, fresh_key: str, page_id: str, loader) -> tuple[str, str]:
-        stale_key, lock_key = f"catalog:stale:{page_id}", f"catalog:lock:{fresh_key}"
+        stale_key, lock_key = keys.stale(page_id), keys.lock(fresh_key)
         token = uuid.uuid4().hex
         try:
             locked = await redis.client.set(lock_key, token, nx=True, px=self.LOCK_MS)
@@ -115,13 +105,13 @@ class CatalogCache(metaclass=Singleton):
 
     async def invalidate(self, store_id: str) -> None:
         try:
-            await redis.client.incr(self._version_key(store_id))
+            await redis.client.incr(keys.version(store_id))
         except Exception:
             pass  # the short TTL bounds staleness
 
     async def invalidate_all(self) -> None:
         try:
-            async for key in redis.client.scan_iter("catalog:ver:*"):
+            async for key in redis.client.scan_iter(keys.version("*")):
                 await redis.client.incr(key)
         except Exception:
             pass

@@ -153,17 +153,95 @@ def _finish_openapi(app: FastAPI, internal_auth: bool, open_paths: frozenset[str
     app.openapi = openapi
 
 
-def queued_ms(request: Request) -> float | None:
+def queued_ms(stamp: str | None) -> float | None:
     """How long the request waited between the edge proxy receiving it and now.
     The proxy (Caddy) sets X-Request-Start to its arrival time in Unix ms and
     overwrites whatever a client sent."""
-    stamp = request.headers.get("x-request-start")
     if not stamp:
         return None
     try:
         return time.time() * 1000 - float(stamp.removeprefix("t="))
     except ValueError:
         return None
+
+
+_OVERLOADED = jsonlib.dumps({"error": "OVERLOADED", "message": "Busy, retry after the given seconds"}).encode()
+_UNAUTHORIZED = jsonlib.dumps({"error": "UNAUTHORIZED_SERVICE",
+                               "message": "Internal route: send x-internal-token"}).encode()
+_WANTED_HEADERS = (b"x-correlation-id", b"x-request-start", b"x-internal-token")
+
+
+class ObserveMiddleware:
+    """Plain ASGI middleware, run for every request: correlation ID, queue-time
+    shedding, internal-service auth, the API-Version and correlation headers,
+    RED metrics and the request log.
+
+    Plain ASGI rather than Starlette's BaseHTTPMiddleware, which wraps every
+    request in an extra task and streaming response; under load that showed up
+    as a large share of each service's CPU."""
+
+    def __init__(self, app, *, internal_auth: bool, open_paths: frozenset[str],
+                 shed_on_queue_time: bool, never_shed: frozenset[str]) -> None:
+        self.app = app
+        self.internal_auth = internal_auth
+        self.open_paths = open_paths
+        self.shed_on_queue_time = shed_on_queue_time
+        self.never_shed = never_shed
+        self.token = settings.internal_token.encode()
+        self.api_version = settings.api_version.encode()
+
+    async def __call__(self, scope, receive, send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        found: dict[bytes, bytes] = {}
+        for name, value in scope["headers"]:
+            if name in _WANTED_HEADERS:
+                found[name] = value
+        incoming = found.get(b"x-correlation-id", b"").decode("latin-1")
+        cid = incoming if incoming and len(incoming) <= 128 else str(uuid.uuid4())
+        context_token = correlation_id.set(cid)
+        loop = asyncio.get_running_loop()
+        started = loop.time()
+        path = scope["path"]
+        status = 500
+        extra = [(b"x-correlation-id", cid.encode("latin-1")), (b"api-version", self.api_version)]
+
+        async def send_with_headers(message) -> None:
+            nonlocal status
+            if message["type"] == "http.response.start":
+                status = message["status"]
+                message = {**message, "headers": [*message.get("headers", ()), *extra]}
+            await send(message)
+
+        async def reply(code: int, body: bytes, headers: list[tuple[bytes, bytes]] = ()) -> None:
+            await send_with_headers({"type": "http.response.start", "status": code, "headers": [
+                (b"content-type", b"application/json"), (b"content-length", str(len(body)).encode()), *headers]})
+            await send({"type": "http.response.body", "body": body})
+
+        try:
+            waited = (queued_ms(found.get(b"x-request-start", b"").decode("latin-1") or None)
+                      if self.shed_on_queue_time and settings.shed_queue_ms else None)
+            if waited is not None and waited > settings.shed_queue_ms \
+                    and path not in OPEN_PATHS and path not in self.never_shed:
+                # Already waited too long: the client may have given up. Answer now, cheaply,
+                # and spend the CPU on requests that can still be served in time.
+                metrics.shed.labels("queue_time").inc()
+                await reply(429, _OVERLOADED, [(b"retry-after", b"1")])
+            elif self.internal_auth and path not in self.open_paths \
+                    and not hmac.compare_digest(found.get(b"x-internal-token", b""), self.token):
+                await reply(401, _UNAUTHORIZED)
+            else:
+                await self.app(scope, receive, send_with_headers)
+        finally:
+            route = getattr(scope.get("route"), "path", "unmatched")
+            if route not in ("/metrics", "/healthz"):
+                elapsed = loop.time() - started
+                metrics.http_duration.labels(settings.service_name, scope["method"], route, str(status)).observe(elapsed)
+                if not settings.quiet_request_logs or status >= 500:
+                    log.info("request", method=scope["method"], route=route, status=status,
+                             ms=round(elapsed * 1000, 1))
+            correlation_id.reset(context_token)
 
 
 def create_app(title: str, *, internal_auth: bool = True, use_db: bool = True,
@@ -196,42 +274,8 @@ def create_app(title: str, *, internal_auth: bool = True, use_db: bool = True,
     open_paths = OPEN_PATHS | public_paths
     _finish_openapi(app, internal_auth, open_paths)
 
-    @app.middleware("http")
-    async def observe(request: Request, call_next):
-        incoming = request.headers.get("x-correlation-id")
-        cid = incoming if incoming and len(incoming) <= 128 else str(uuid.uuid4())
-        token = correlation_id.set(cid)
-        loop = asyncio.get_running_loop()
-        started = loop.time()
-        status = 500
-        try:
-            waited = queued_ms(request) if shed_on_queue_time and settings.shed_queue_ms else None
-            if waited is not None and waited > settings.shed_queue_ms \
-                    and request.url.path not in OPEN_PATHS and request.url.path not in never_shed:
-                # Already waited too long: the client may have given up. Answer now, cheaply,
-                # and spend the CPU on requests that can still be served in time.
-                metrics.shed.labels("queue_time").inc()
-                response = JSONResponse({"error": "OVERLOADED", "message": "Busy, retry after the given seconds"},
-                                        status_code=429, headers={"Retry-After": "1"})
-            elif internal_auth and request.url.path not in open_paths \
-                    and not hmac.compare_digest(request.headers.get("x-internal-token", "").encode(), settings.internal_token.encode()):
-                response = JSONResponse({"error": "UNAUTHORIZED_SERVICE",
-                                         "message": "Internal route: send x-internal-token"}, status_code=401)
-            else:
-                response = await call_next(request)
-            status = response.status_code
-            response.headers["x-correlation-id"] = cid
-            response.headers["api-version"] = settings.api_version
-            return response
-        finally:
-            route = getattr(request.scope.get("route"), "path", "unmatched")
-            if route not in ("/metrics", "/healthz"):
-                elapsed = loop.time() - started
-                metrics.http_duration.labels(settings.service_name, request.method, route, str(status)).observe(elapsed)
-                if not settings.quiet_request_logs or status >= 500:
-                    log.info("request", method=request.method, route=route, status=status,
-                             ms=round(elapsed * 1000, 1))
-            correlation_id.reset(token)
+    app.add_middleware(ObserveMiddleware, internal_auth=internal_auth, open_paths=open_paths,
+                       shed_on_queue_time=shed_on_queue_time, never_shed=never_shed)
 
     @app.exception_handler(HttpError)
     async def http_error(_request: Request, err: HttpError):

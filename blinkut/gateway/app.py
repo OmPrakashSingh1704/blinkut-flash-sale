@@ -13,10 +13,13 @@ os.environ.setdefault("SERVICE_NAME", "gateway")
 from urllib.parse import quote  # noqa: E402
 
 from fastapi import APIRouter, Depends, Header, Query, Request, Security  # noqa: E402
+from fastapi.responses import Response  # noqa: E402
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer  # noqa: E402
 
 from ..common.config import settings  # noqa: E402
 from ..common.http import HttpError, create_app  # noqa: E402
+from ..common.metrics import metrics  # noqa: E402
+from ..common.page_cache import page_cache_reader  # noqa: E402
 from .schemas import (CheckoutRequest, ErrorResponse, EvalSetupRequest, EvalSetupResponse, Order,  # noqa: E402
                       PaymentWebhookPayload, ProductPage, ReserveRequest, ReserveResponse, WebhookAck)
 from .service import authenticator, eval_setup_service, rate_limiter, upstream  # noqa: E402
@@ -69,6 +72,16 @@ v1 = APIRouter(dependencies=[Depends(requested_version)])
 async def list_products(store_id: str, limit: int = Query(default=50, ge=1, le=settings.catalog_max_page),
                         cursor: str | None = Query(default=None, max_length=100,
                                                    description="next_cursor from the previous page")):
+    # Fresh page already cached: answer from Redis without calling the catalog. On a
+    # miss the catalog builds the page, with its stampede protection, as before.
+    try:
+        _, _, body = await page_cache_reader.read_fresh(store_id, limit, cursor)
+    except Exception:
+        body = None  # Redis trouble: the catalog copes on its own
+    if body:
+        metrics.page_cache.labels("gateway", "HIT").inc()
+        return Response(body, media_type="application/json", headers={"x-cache": "HIT"})
+    metrics.page_cache.labels("gateway", "MISS").inc()
     return await upstream.forward(settings.catalog_url, f"/stores/{quote(store_id, safe='')}/products",
                                   params={"limit": limit, **({"cursor": cursor} if cursor else {})})
 
