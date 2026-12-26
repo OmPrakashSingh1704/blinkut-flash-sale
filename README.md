@@ -123,7 +123,7 @@ The concurrency tests hammer one item with 600 simultaneous buyers and check tha
 
 ### Load test on the live deployment
 
-**Checkout on four servers** (4,200 buyers who each reserve, check out and pay; 2,000 items; 4 min):
+**Checkout, from one server to four** (the same test each time: 4,200 buyers who each reserve, check out and pay; 2,000 items; 4 min):
 
 | Step | Checkouts/s | Error rate | Oversell |
 |---|---|---|---|
