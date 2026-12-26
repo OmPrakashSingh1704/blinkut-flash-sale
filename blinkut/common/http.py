@@ -4,6 +4,7 @@ service-to-service calls."""
 import asyncio
 import hmac
 import json as jsonlib
+import time
 import uuid
 from collections.abc import Awaitable, Callable
 from contextlib import asynccontextmanager
@@ -152,9 +153,22 @@ def _finish_openapi(app: FastAPI, internal_auth: bool, open_paths: frozenset[str
     app.openapi = openapi
 
 
+def queued_ms(request: Request) -> float | None:
+    """How long the request waited between the edge proxy receiving it and now.
+    The proxy (Caddy) sets X-Request-Start to its arrival time in Unix ms and
+    overwrites whatever a client sent."""
+    stamp = request.headers.get("x-request-start")
+    if not stamp:
+        return None
+    try:
+        return time.time() * 1000 - float(stamp.removeprefix("t="))
+    except ValueError:
+        return None
+
+
 def create_app(title: str, *, internal_auth: bool = True, use_db: bool = True,
                background: list[Task] | None = None, public_paths: frozenset[str] = frozenset(),
-               description: str | None = None) -> FastAPI:
+               description: str | None = None, shed_on_queue_time: bool = False) -> FastAPI:
     """A FastAPI app with correlation IDs, request logs, RED metrics, health checks,
     internal-service auth and lifecycle for the shared clients.
 
@@ -190,7 +204,14 @@ def create_app(title: str, *, internal_auth: bool = True, use_db: bool = True,
         started = loop.time()
         status = 500
         try:
-            if internal_auth and request.url.path not in open_paths \
+            waited = queued_ms(request) if shed_on_queue_time and settings.shed_queue_ms else None
+            if waited is not None and waited > settings.shed_queue_ms and request.url.path not in OPEN_PATHS:
+                # Already waited too long: the client may have given up. Answer now, cheaply,
+                # and spend the CPU on requests that can still be served in time.
+                metrics.shed.labels("queue_time").inc()
+                response = JSONResponse({"error": "OVERLOADED", "message": "Busy, retry after the given seconds"},
+                                        status_code=429, headers={"Retry-After": "1"})
+            elif internal_auth and request.url.path not in open_paths \
                     and not hmac.compare_digest(request.headers.get("x-internal-token", "").encode(), settings.internal_token.encode()):
                 response = JSONResponse({"error": "UNAUTHORIZED_SERVICE",
                                          "message": "Internal route: send x-internal-token"}, status_code=401)

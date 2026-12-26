@@ -129,6 +129,7 @@ async def eval_setup(body: EvalSetupRequest):
     return await eval_setup_service.setup(body)
 
 
-app = create_app("Blinkut Flash Sale API", internal_auth=False, use_db=False, description=DESCRIPTION)
+app = create_app("Blinkut Flash Sale API", internal_auth=False, use_db=False, description=DESCRIPTION,
+                 shed_on_queue_time=True)
 app.include_router(v1, prefix="/api/v1", tags=["v1"])
 app.include_router(v1, prefix="/api", tags=["v1 (unversioned alias, kept for the contract)"])

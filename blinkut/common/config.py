@@ -78,6 +78,9 @@ class Settings(metaclass=Singleton):
         self.flash_admit_per_s = _float("FLASH_ADMIT_PER_S", 2_000)
         self.flash_admit_burst = _float("FLASH_ADMIT_BURST", 2_000)
         self.max_inflight = _int("MAX_INFLIGHT", 800)
+        # Shed a request that waited longer than this before the gateway got to it
+        # (needs the proxy's X-Request-Start stamp). 0 turns it off.
+        self.shed_queue_ms = _int("SHED_QUEUE_MS", 500)
 
         # Payment mock
         self.pay_fail_rate = _float("PAY_FAIL_RATE", 0.1)

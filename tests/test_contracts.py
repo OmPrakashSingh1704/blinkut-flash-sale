@@ -96,3 +96,29 @@ class InternalAuth(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class QueueTimeShedding(unittest.TestCase):
+    """The edge proxy stamps arrival time; the gateway sheds what queued too long."""
+
+    def setUp(self):
+        self.client = TestClient(gateway_app)
+        self.now_ms = lambda: int(__import__("time").time() * 1000)
+
+    def test_request_that_waited_too_long_is_shed_with_retry_after(self):
+        stale = self.now_ms() - settings.shed_queue_ms - 1000
+        r = self.client.post("/api/v1/cart/reserve", headers={"x-request-start": f"t={stale}"},
+                             json={"store_id": "s", "product_id": "p", "qty": 1})
+        self.assertEqual(r.status_code, 429)
+        self.assertEqual(r.json()["error"], "OVERLOADED")
+        self.assertEqual(r.headers["retry-after"], "1")
+
+    def test_fresh_or_missing_stamp_is_served(self):
+        for headers in ({"x-request-start": f"t={self.now_ms()}"}, {}, {"x-request-start": "garbage"}):
+            r = self.client.post("/api/v1/cart/reserve", headers=headers,
+                                 json={"store_id": "s", "product_id": "p", "qty": 1})
+            self.assertEqual(r.status_code, 401, headers)  # reached auth, not shed
+
+    def test_health_is_never_shed(self):
+        stale = self.now_ms() - 60_000
+        self.assertEqual(self.client.get("/healthz", headers={"x-request-start": f"t={stale}"}).status_code, 200)

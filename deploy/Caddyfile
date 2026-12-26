@@ -3,6 +3,8 @@
 	encode gzip
 	reverse_proxy gateway:3000 {
 		header_up X-Forwarded-For {remote_host}
+		# Arrival time, so the gateway can shed requests that queued too long.
+		header_up X-Request-Start "t={time.now.unix_ms}"
 	}
 	log {
 		output stdout

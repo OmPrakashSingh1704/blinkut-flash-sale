@@ -17,6 +17,7 @@ import os
 import uuid
 from collections import Counter
 
+import gevent
 import requests
 from locust import between, events, task
 from locust.contrib.fasthttp import FastHttpUser
@@ -47,6 +48,25 @@ def _outcome(name: str) -> None:
                         exception=None, context={})
 
 
+def _retry_after(r) -> float:
+    try:
+        return min(float(r.headers.get("Retry-After") or 1), 30)
+    except ValueError:
+        return 1.0
+
+
+def _shed_or_check(r, *ok: int) -> float:
+    """429 with Retry-After is the system shedding load on purpose: count it, don't fail it.
+    Returns how long a well-behaved client waits before trying again."""
+    if r.status_code == 429:
+        r.success()
+        _outcome("shed 429")
+        return _retry_after(r)
+    if r.status_code not in ok:
+        r.failure(f"unexpected {r.status_code}")
+    return 0.0
+
+
 class Buyer(FastHttpUser):
     wait_time = between(0.05, 0.2)
 
@@ -57,27 +77,38 @@ class Buyer(FastHttpUser):
     @task
     def buy(self):
         if self.done:
-            self.client.get(f"/api/stores/{STORE_ID}/products?limit=50", name="GET products")
+            with self.client.get(f"/api/stores/{STORE_ID}/products?limit=50", name="GET products",
+                                 catch_response=True) as r:
+                backoff = _shed_or_check(r, 200)
+            gevent.sleep(backoff)  # honour Retry-After like a real client
             return
+
+        reservation_id, backoff = None, 0.0
         with self.client.post("/api/cart/reserve", headers=self.headers, catch_response=True,
                               name="POST reserve",
                               json={"store_id": STORE_ID, "product_id": PRODUCT_ID, "qty": 1}) as r:
-            if r.status_code in (409, 429):
-                r.success()  # sold out and load shedding are correct answers, not errors
-                _outcome(f"reserve {r.status_code}")
-                self.done = r.status_code == 409
-                return
-            if r.status_code != 201:
+            if r.status_code == 201:
+                _outcome("reserve 201")
+                reservation_id = r.json()["reservation_id"]
+            elif r.status_code == 409:
+                r.success()  # sold out is a correct answer, not an error
+                _outcome("reserve 409")
+                self.done = True
+            elif r.status_code == 429:
+                r.success()  # shed on purpose
+                _outcome("reserve 429")
+                backoff = _retry_after(r)
+            else:
                 r.failure(f"unexpected {r.status_code}")
-                return
-            _outcome("reserve 201")
-            reservation_id = r.json()["reservation_id"]
+        if reservation_id is None:
+            gevent.sleep(backoff)
+            return
+
         self.done = True
         with self.client.post("/api/checkout", name="POST checkout", catch_response=True,
                               json={"reservation_id": reservation_id},
                               headers={**self.headers, "Idempotency-Key": str(uuid.uuid4())}) as c:
-            if c.status_code not in (200, 201):
-                c.failure(f"unexpected {c.status_code}")
+            _shed_or_check(c, 200, 201)
 
 
 def _real(stats) -> StatsEntry:
@@ -103,6 +134,7 @@ def report(environment, **_):
         f"reserve p95       {reserve.get_response_time_percentile(0.95):.0f} ms over {reserve.num_requests} calls",
         f"error rate        {real.fail_ratio * 100:.2f}% ({real.num_failures} unexpected responses)",
         f"reserve outcomes  201={outcomes['reserve 201']}  409={outcomes['reserve 409']}  429={outcomes['reserve 429']}",
+        f"shed elsewhere    {outcomes['shed 429']} (429 on product list or checkout)",
         f"item              {STORE_ID}/{PRODUCT_ID}, {STOCK} units "
         "(201s can exceed stock: a failed payment releases its unit for the next buyer)",
         "oversell          check with loadtest/verify_oversell.sql",
