@@ -45,7 +45,8 @@ for name in EDGE DB "${APPS[@]}"; do
 done
 
 echo "== settings (.env) on the edge server, copied to the others"
-"${EDGE[@]}" bash -s -- "$HOST" "${PUBLIC_URL:-}" "$EDGE_IP" "$DB_IP" "$APP_IP" "$APP2_IP" <<'REMOTE'
+# ssh joins its arguments into one command line: quote them, or empty ones vanish.
+"${EDGE[@]}" bash -s -- "$(printf '%q ' "$HOST" "${PUBLIC_URL:-}" "$EDGE_IP" "$DB_IP" "$APP_IP" "$APP2_IP")" <<'REMOTE'
 set -euo pipefail
 HOST="$1"; PUBLIC_URL="$2"; EDGE_IP="$3"; DB_IP="$4"; APP_IP="$5"; APP2_IP="$6"
 cd ~/app
