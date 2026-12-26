@@ -27,7 +27,7 @@ cp .env.example .env        # then change the secrets
 docker compose up --build
 ```
 
-The API is at `http://localhost:3000`, interactive OpenAPI docs at `http://localhost:3000/docs`, Prometheus at `http://localhost:9090`.
+The API is at `http://localhost:3000`, interactive OpenAPI docs at `http://localhost:3000/docs`, Prometheus at `http://localhost:9090`, the Grafana dashboard at `http://localhost:3007/grafana/`, and the ops copilot's MCP server at `http://localhost:3005/mcp` (bearer `OPS_TOKEN`).
 
 The specs are also checked in under `docs/openapi/` (`gateway.json` is the public API; the others are the internal routes). Regenerate them after changing a route with `python -m tools.export_openapi`; a test fails if they are out of date.
 
@@ -43,7 +43,7 @@ python -m blinkut.notifier.main
 
 ## Deploy (AWS)
 
-**Live:** https://d2g91dbyo2ja5t.cloudfront.net (CloudFront; the server is also reachable directly at https://13-55-167-159.sslip.io).
+**Live:** https://d2g91dbyo2ja5t.cloudfront.net (CloudFront; the server is also reachable directly at https://13-55-167-159.sslip.io). Dashboard: https://d2g91dbyo2ja5t.cloudfront.net/grafana/ (read-only, no login). Ops copilot (MCP): https://d2g91dbyo2ja5t.cloudfront.net/mcp, with the `OPS_TOKEN` from the server's `.env`.
 
 One `t3.small` in `ap-southeast-2` (the only region this account's organization allows) running the same Compose stack behind Caddy (automatic HTTPS on an `sslip.io` name for the Elastic IP). With the AWS CLI configured:
 
@@ -53,7 +53,7 @@ bash deploy/aws_deploy.sh "$IP"      # pull main, generate secrets on the server
 python scripts/system_check.py --base-url "https://${IP//./-}.sslip.io"
 ```
 
-`docker-compose.prod.yml` publishes only Caddy (80/443), binds Prometheus to localhost, and caps memory for a 2 GB machine (with 2 GB swap).
+`docker-compose.prod.yml` publishes only Caddy (80/443), binds Prometheus to localhost, and caps memory for a 2 GB machine (with 2 GB swap). Caddy compresses responses (zstd or gzip) and routes `/grafana` and `/mcp`; the deploy script generates `OPS_TOKEN` and the Grafana admin password on the server.
 
 CloudFront sits in front: TLS ends at the edge (Mumbai for users in India), and public product pages are cached there for about a second, keyed on the query string and `API-Version`. Every other route passes through uncached with all headers and the raw body, so auth, `Idempotency-Key` and webhook signatures work unchanged. The configuration is in `deploy/cloudfront/` (`aws cloudfront create-cache-policy` / `create-distribution` with those files).
 
@@ -114,8 +114,8 @@ One 2-vCPU server behind CloudFront, load generated from the same AWS region. Se
 | M4 Outbox, idempotent consumers, per-product ordering, replay | Done (`tools.replay_catalog`) |
 | M5 Rate limit, waiting room, backpressure, caching | Done; overload sheds by queue time, never checkout or webhooks |
 | M6 Load test | Done, on the live deployment: 2,000-buyer spike: **0 oversell**, **0.01% errors**, p95 1.2 s (shedding the excess with 429 + `Retry-After`); sustained 1,130 requests/s at p95 220 ms. Details: [`docs/load-test.md`](docs/load-test.md) |
-| M7 Correlated logs, RED metrics | Done |
-| M7 Dashboard, ops copilot / MCP server | Not started |
-| G1 Chaos test | Not started |
+| M7 Correlated logs, RED metrics | Done: JSON logs with correlation ids shipped to Loki; RED, dependency and business metrics in Prometheus |
+| M7 Dashboard, ops copilot / MCP server | Done: Grafana dashboard; MCP server with `explain_errors`, `service_health`, `query_metrics`, `search_logs`, `trace_request`, `order_timeline`. [`docs/observability.md`](docs/observability.md) |
+| G1 Chaos test | Done: `scripts/chaos_check.py` stops inventory mid-sale; runs in CI, and passed on the live deployment (60 s outage, **0 oversell**, every order settled, copilot named inventory as the cause) |
 | G2 Dead-letter queue and replay tool | Done (`tools.dlq`, `tools.replay_stream`) |
 | Bonus | Not started |

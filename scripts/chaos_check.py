@@ -19,7 +19,6 @@ outage and stopped after it; and the copilot names inventory as the cause.
 import argparse
 import asyncio
 import random
-import shlex
 import subprocess
 import sys
 import time
@@ -92,7 +91,7 @@ class ChaosCheck:
 
     def run_cmd(self, cmd: str) -> None:
         print(f"$ {cmd}", flush=True)
-        subprocess.run(cmd if sys.platform == "win32" else shlex.split(cmd), check=True, shell=sys.platform == "win32")
+        subprocess.run(["bash", "-c", cmd], check=True)  # same quoting rules on Linux and Git Bash
 
     async def outage(self) -> None:
         await asyncio.sleep(self.args.outage_at)

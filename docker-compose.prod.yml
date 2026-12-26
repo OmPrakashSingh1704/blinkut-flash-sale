@@ -44,7 +44,7 @@ services:
   # Reached through Caddy (/grafana, /mcp) only.
   grafana:
     ports: !reset []
-    deploy: { resources: { limits: { memory: 256m } } }
+    deploy: { resources: { limits: { memory: 320m } } }
   ops:
     ports: !reset []
     deploy: { resources: { limits: { memory: 160m } } }

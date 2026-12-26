@@ -19,6 +19,8 @@ flowchart LR
   inv & co & cat & notif --- pg[(Postgres<br/>schema per service)]
 ```
 
+Observability runs beside it: Prometheus scrapes every service, Vector ships every container's JSON logs to Loki, Grafana shows both, and the ops copilot (an MCP server) reads both to explain incidents. See [docs/observability.md](docs/observability.md).
+
 ## Data model
 
 | Schema | Table | Purpose |
@@ -67,6 +69,7 @@ flowchart LR
 - **Redis Streams vs Kafka.** One less system to run, with consumer groups, acknowledgements and replay. Weaker durability than Kafka; the outbox tables are the durable log, and the read model can be rebuilt from them (`tools.replay_catalog`).
 - **Version checks instead of partitioned ordering.** Consumers ignore stale versions, which is simpler than one consumer per partition.
 - **One database, schema per service.** Cheaper to run; services still never touch each other's tables.
+- **A rule-based copilot vs sending telemetry to a language model.** `explain_errors` checks known failure shapes (dependency down, failing, slow, restarted, traffic jump, payment failures) and shows the queries behind each claim, so its answers can be checked and it needs no outside service. An AI client that connects over MCP can still go further with the raw tools (`query_metrics`, `search_logs`, `trace_request`).
 
 ## What breaks first at 10x
 
