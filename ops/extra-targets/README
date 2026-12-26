@@ -1,0 +1,1 @@
+# Prometheus targets on more app servers, one JSON file each, written by deploy/aws_deploy_cluster.sh.

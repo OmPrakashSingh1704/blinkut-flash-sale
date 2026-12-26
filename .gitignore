@@ -7,4 +7,4 @@ __pycache__/
 # load test runs
 loadtest/.loadgens
 loadtest/results/
-ops/extra-targets/
+ops/extra-targets/*.json

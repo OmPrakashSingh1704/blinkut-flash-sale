@@ -26,7 +26,6 @@ services:
 
   prometheus:
     extra_hosts: *app
-    volumes: ["./ops/extra-targets:/etc/prometheus/extra:ro"]
 
   ops:
     depends_on: !override {redis: {condition: service_healthy}}
