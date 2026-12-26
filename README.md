@@ -29,6 +29,8 @@ docker compose up --build
 
 The API is at `http://localhost:3000`, interactive OpenAPI docs at `http://localhost:3000/docs`, Prometheus at `http://localhost:9090`.
 
+The specs are also checked in under `docs/openapi/` (`gateway.json` is the public API; the others are the internal routes). Regenerate them after changing a route with `python -m tools.export_openapi`; a test fails if they are out of date.
+
 Without Docker (Python 3.13, a Postgres and a Redis you run yourself):
 
 ```bash
@@ -78,7 +80,7 @@ The concurrency tests hammer one item with 600 simultaneous buyers and check tha
 
 | Requirement | Status |
 |---|---|
-| M1 Services, OpenAPI, event schemas, auth | Done (OpenAPI generated per service; events in docs/events.md; JWT for clients, shared token between services) |
+| M1 Services, OpenAPI, event schemas, auth | Done: OpenAPI for every service in `docs/openapi/` (public API in `gateway.json`); events in `docs/events.md`; JWT bearer auth for clients; `x-internal-token` required on every internal route |
 | M2 Reserve / confirm / release with TTL, zero oversell | Done, covered by concurrency tests |
 | M3 Checkout saga, mock provider, compensation, idempotency | Done |
 | M4 Outbox, idempotent consumers, per-product ordering, replay | Done (`tools.replay_catalog`) |

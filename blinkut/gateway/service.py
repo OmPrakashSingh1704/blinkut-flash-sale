@@ -4,7 +4,6 @@ backpressure, forwarding, and the eval setup hook. Holds no state of its own."""
 import uuid
 
 import httpx
-from fastapi import Request
 from fastapi.responses import Response
 
 from ..common.config import settings
@@ -40,9 +39,7 @@ return {allowed, wait_ms}
 
 
 class Authenticator(metaclass=Singleton):
-    def user_id(self, request: Request) -> str:
-        header = request.headers.get("authorization", "")
-        token = header[7:] if header.lower().startswith("bearer ") else ""
+    def user_id(self, token: str | None) -> str:
         uid = tokens.verify(token) if token else None
         if uid is None:
             raise HttpError(401, "UNAUTHENTICATED", "Send Authorization: Bearer <token>")

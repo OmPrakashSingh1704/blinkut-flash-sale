@@ -12,77 +12,123 @@ os.environ.setdefault("SERVICE_NAME", "gateway")
 
 from urllib.parse import quote  # noqa: E402
 
-from fastapi import APIRouter, Depends, Query, Request  # noqa: E402
+from fastapi import APIRouter, Depends, Header, Query, Request, Security  # noqa: E402
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer  # noqa: E402
 
 from ..common.config import settings  # noqa: E402
 from ..common.http import HttpError, create_app  # noqa: E402
-from .schemas import EvalSetupRequest, EvalSetupResponse, ReserveRequest  # noqa: E402
+from .schemas import (CheckoutRequest, ErrorResponse, EvalSetupRequest, EvalSetupResponse, Order,  # noqa: E402
+                      PaymentWebhookPayload, ProductPage, ReserveRequest, ReserveResponse, WebhookAck)
 from .service import authenticator, eval_setup_service, rate_limiter, upstream  # noqa: E402
 
+DESCRIPTION = """Zero-oversell flash sale API.
 
-def requested_version(request: Request) -> None:
-    asked = request.headers.get("api-version")
-    if asked is not None and asked not in settings.supported_api_versions:
+* Authenticate with `Authorization: Bearer <token>` (tokens come from `POST /api/eval/setup` in test deployments).
+* Errors always have the shape `{"error": "<CODE>", "message": "..."}`.
+* `429` and `503` carry `Retry-After` (seconds).
+* Every route is served at `/api/v1/...` and at `/api/...` (an alias of v1). Responses carry `API-Version`.
+"""
+
+bearer = HTTPBearer(auto_error=False, scheme_name="BearerAuth", description="JWT from POST /api/eval/setup")
+
+RETRY_AFTER = {"Retry-After": {"description": "Seconds to wait before retrying", "schema": {"type": "integer"}}}
+
+
+def err(description: str, *, retry: bool = False) -> dict:
+    out: dict = {"model": ErrorResponse, "description": description}
+    if retry:
+        out["headers"] = RETRY_AFTER
+    return out
+
+
+COMMON = {
+    400: err("Invalid input (BAD_REQUEST) or unsupported API-Version (UNSUPPORTED_API_VERSION)"),
+    429: err("Rate limited (TOO_MANY_REQUESTS) or overloaded (OVERLOADED)", retry=True),
+    503: err("A downstream service is unavailable", retry=True),
+}
+AUTHED = {**COMMON, 401: err("Missing or invalid bearer token (UNAUTHENTICATED)")}
+
+
+def requested_version(api_version: str | None = Header(
+        default=None, alias="API-Version",
+        description="Optional. Ask for a specific API version; only 1 is served.")) -> None:
+    if api_version is not None and api_version not in settings.supported_api_versions:
         raise HttpError(400, "UNSUPPORTED_API_VERSION",
-                        f"API-Version {asked} is not served; supported: {', '.join(settings.supported_api_versions)}")
+                        f"API-Version {api_version} is not served; supported: {', '.join(settings.supported_api_versions)}")
+
+
+def current_user(credentials: HTTPAuthorizationCredentials | None = Security(bearer)) -> str:
+    return authenticator.user_id(credentials.credentials if credentials else None)
 
 
 v1 = APIRouter(dependencies=[Depends(requested_version)])
 
 
-@v1.get("/stores/{store_id}/products")
+@v1.get("/stores/{store_id}/products", response_model=ProductPage, responses=COMMON,
+        summary="List a store's products (paginated, cached)")
 async def list_products(store_id: str, limit: int = Query(default=50, ge=1, le=settings.catalog_max_page),
-                        cursor: str | None = Query(default=None, max_length=100)):
+                        cursor: str | None = Query(default=None, max_length=100,
+                                                   description="next_cursor from the previous page")):
     return await upstream.forward(settings.catalog_url, f"/stores/{quote(store_id, safe='')}/products",
                                   params={"limit": limit, **({"cursor": cursor} if cursor else {})})
 
 
-@v1.post("/cart/reserve")
-async def reserve(request: Request, body: ReserveRequest):
-    uid = authenticator.user_id(request)
+@v1.post("/cart/reserve", status_code=201, response_model=ReserveResponse, summary="Hold units of a product",
+         responses={**AUTHED,
+                    404: err("Unknown product at this store (PRODUCT_NOT_FOUND)"),
+                    409: err("Not enough stock left (SOLD_OUT)"),
+                    429: err("Rate limited, waiting room full (TOO_MANY_REQUESTS) or overloaded", retry=True)})
+async def reserve(body: ReserveRequest, uid: str = Depends(current_user)):
     await rate_limiter.per_user(uid)
     await rate_limiter.waiting_room(body.store_id, body.product_id)
     return await upstream.forward(settings.inventory_url, "/internal/reserve",
                                   json={**body.model_dump(), "user_id": uid})
 
 
-@v1.post("/checkout")
-async def checkout(request: Request):
-    uid = authenticator.user_id(request)
+@v1.post("/checkout", status_code=201, response_model=Order, summary="Turn a reservation into an order and pay",
+         responses={**AUTHED,
+                    200: {"model": Order, "description": "Repeat of an earlier checkout: the same order"},
+                    404: err("Unknown reservation, or not yours (RESERVATION_NOT_FOUND)"),
+                    409: err("The hold expired (RESERVATION_EXPIRED)"),
+                    422: err("Idempotency-Key reused for a different reservation (IDEMPOTENCY_KEY_REUSED)")})
+async def checkout(body: CheckoutRequest, uid: str = Depends(current_user),
+                   idempotency_key: str = Header(alias="Idempotency-Key", min_length=1, max_length=200,
+                                                 description="Required. Retries with the same key return the same order."),
+                   mock_payment: str | None = Header(default=None, alias="X-Mock-Payment",
+                                                     description="Testing only: succeed, fail or drop")):
     await rate_limiter.per_user(uid)
-    headers = {"x-user-id": uid}
-    for name in ("idempotency-key", "x-mock-payment"):
-        if request.headers.get(name):
-            headers[name] = request.headers[name]
-    try:
-        body = await request.json()
-    except ValueError:
-        raise HttpError(400, "INVALID_JSON")
-    return await upstream.forward(settings.checkout_url, "/checkout", json=body, headers=headers, timeout=5.0)
+    headers = {"x-user-id": uid, "idempotency-key": idempotency_key}
+    if mock_payment:
+        headers["x-mock-payment"] = mock_payment
+    return await upstream.forward(settings.checkout_url, "/checkout", json=body.model_dump(), headers=headers,
+                                  timeout=5.0)
 
 
-@v1.get("/orders/{order_id}")
-async def get_order(request: Request, order_id: str):
-    uid = authenticator.user_id(request)
+@v1.get("/orders/{order_id}", response_model=Order, summary="Order status (CONFIRMED once paid)",
+        responses={**AUTHED, 404: err("Unknown order, or not yours (ORDER_NOT_FOUND)")})
+async def get_order(order_id: str, uid: str = Depends(current_user)):
     return await upstream.forward(settings.checkout_url, f"/orders/{quote(order_id, safe='')}",
                                   headers={"x-user-id": uid})
 
 
-@v1.post("/payments/webhook")
-async def payment_webhook(request: Request):
+@v1.post("/payments/webhook", response_model=WebhookAck, summary="Payment provider callback",
+         responses={**COMMON, 401: err("Missing, invalid or expired signature (INVALID_SIGNATURE)")},
+         openapi_extra={"requestBody": {"required": True, "content": {
+             "application/json": {"schema": PaymentWebhookPayload.model_json_schema()}}}})
+async def payment_webhook(request: Request, x_signature: str = Header(
+        alias="X-Signature",
+        description='t=<unix seconds>,v1=<hex HMAC-SHA256(secret, "<t>.<raw body>")>; rejected if older than 5 minutes')):
     """Forwarded byte for byte: the signature covers the raw body."""
-    headers = {"content-type": request.headers.get("content-type", "application/json")}
-    for name in ("x-signature", "x-correlation-id"):
-        if request.headers.get(name):
-            headers[name] = request.headers[name]
+    headers = {"content-type": request.headers.get("content-type", "application/json"), "x-signature": x_signature}
     return await upstream.forward_raw(settings.checkout_url, "/payments/webhook", await request.body(), headers)
 
 
-@v1.post("/eval/setup", response_model=EvalSetupResponse)
+@v1.post("/eval/setup", response_model=EvalSetupResponse, summary="Test hook: seed stock and create users",
+         responses={**COMMON, 404: err("Disabled on this deployment (EVAL_ENABLED not set)")})
 async def eval_setup(body: EvalSetupRequest):
     return await eval_setup_service.setup(body)
 
 
-app = create_app("Blinkut Flash Sale API", internal_auth=False, use_db=False)
+app = create_app("Blinkut Flash Sale API", internal_auth=False, use_db=False, description=DESCRIPTION)
 app.include_router(v1, prefix="/api/v1", tags=["v1"])
 app.include_router(v1, prefix="/api", tags=["v1 (unversioned alias, kept for the contract)"])

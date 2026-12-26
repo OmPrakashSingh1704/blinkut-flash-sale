@@ -1,0 +1,194 @@
+{
+  "components": {
+    "schemas": {
+      "ChargeRequest": {
+        "properties": {
+          "amount_paise": {
+            "title": "Amount Paise",
+            "type": "integer"
+          },
+          "order_id": {
+            "title": "Order Id",
+            "type": "string"
+          },
+          "webhook_url": {
+            "title": "Webhook Url",
+            "type": "string"
+          }
+        },
+        "required": [
+          "order_id",
+          "amount_paise",
+          "webhook_url"
+        ],
+        "title": "ChargeRequest",
+        "type": "object"
+      },
+      "ChargeResponse": {
+        "properties": {
+          "payment_id": {
+            "title": "Payment Id",
+            "type": "string"
+          },
+          "status": {
+            "default": "processing",
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "payment_id"
+        ],
+        "title": "ChargeResponse",
+        "type": "object"
+      },
+      "RefundRequest": {
+        "properties": {
+          "order_id": {
+            "title": "Order Id",
+            "type": "string"
+          },
+          "payment_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Payment Id"
+          }
+        },
+        "required": [
+          "order_id"
+        ],
+        "title": "RefundRequest",
+        "type": "object"
+      },
+      "RefundResponse": {
+        "properties": {
+          "refund_id": {
+            "title": "Refund Id",
+            "type": "string"
+          },
+          "status": {
+            "default": "succeeded",
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "refund_id"
+        ],
+        "title": "RefundResponse",
+        "type": "object"
+      }
+    },
+    "securitySchemes": {
+      "InternalToken": {
+        "description": "Shared secret between services. Calls without it get 401 UNAUTHORIZED_SERVICE.",
+        "in": "header",
+        "name": "x-internal-token",
+        "type": "apiKey"
+      }
+    }
+  },
+  "info": {
+    "title": "Mock payment provider",
+    "version": "1.0.0"
+  },
+  "openapi": "3.1.0",
+  "paths": {
+    "/charges": {
+      "post": {
+        "operationId": "create_charge_charges_post",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "x-mock-outcome",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Mock-Outcome"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChargeRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChargeResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "description": "Missing or wrong x-internal-token (UNAUTHORIZED_SERVICE)"
+          }
+        },
+        "security": [
+          {
+            "InternalToken": []
+          }
+        ],
+        "summary": "Create Charge"
+      }
+    },
+    "/refunds": {
+      "post": {
+        "operationId": "refund_refunds_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RefundRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RefundResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "description": "Missing or wrong x-internal-token (UNAUTHORIZED_SERVICE)"
+          }
+        },
+        "security": [
+          {
+            "InternalToken": []
+          }
+        ],
+        "summary": "Refund"
+      }
+    }
+  }
+}

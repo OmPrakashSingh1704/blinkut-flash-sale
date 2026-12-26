@@ -16,7 +16,8 @@ async def relay() -> None:
     await outbox.run_relay("checkout")
 
 
-app = create_app("Blinkut checkout service", background=[relay, checkout_saga.run_sweeper])
+app = create_app("Blinkut checkout service", background=[relay, checkout_saga.run_sweeper],
+                 public_paths=frozenset({"/payments/webhook"}))  # authenticated by X-Signature instead
 
 
 @app.post("/checkout", status_code=201, response_model=OrderView)

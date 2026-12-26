@@ -1,0 +1,475 @@
+{
+  "components": {
+    "schemas": {
+      "HoldRequest": {
+        "properties": {
+          "hold_seconds": {
+            "default": 180,
+            "exclusiveMinimum": 0.0,
+            "title": "Hold Seconds",
+            "type": "number"
+          },
+          "user_id": {
+            "title": "User Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "user_id"
+        ],
+        "title": "HoldRequest",
+        "type": "object"
+      },
+      "ReleaseRequest": {
+        "properties": {
+          "reason": {
+            "default": "cancelled",
+            "title": "Reason",
+            "type": "string"
+          }
+        },
+        "title": "ReleaseRequest",
+        "type": "object"
+      },
+      "Reservation": {
+        "properties": {
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "expires_at": {
+            "format": "date-time",
+            "title": "Expires At",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "product_id": {
+            "title": "Product Id",
+            "type": "string"
+          },
+          "qty": {
+            "title": "Qty",
+            "type": "integer"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "store_id": {
+            "title": "Store Id",
+            "type": "string"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "title": "Updated At",
+            "type": "string"
+          },
+          "user_id": {
+            "title": "User Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "store_id",
+          "product_id",
+          "user_id",
+          "qty",
+          "status",
+          "expires_at",
+          "created_at",
+          "updated_at"
+        ],
+        "title": "Reservation",
+        "type": "object"
+      },
+      "ReserveRequest": {
+        "properties": {
+          "product_id": {
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Product Id",
+            "type": "string"
+          },
+          "qty": {
+            "default": 1,
+            "maximum": 10.0,
+            "minimum": 1.0,
+            "title": "Qty",
+            "type": "integer"
+          },
+          "store_id": {
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Store Id",
+            "type": "string"
+          },
+          "user_id": {
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "User Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "store_id",
+          "product_id",
+          "user_id"
+        ],
+        "title": "ReserveRequest",
+        "type": "object"
+      },
+      "ReserveResponse": {
+        "properties": {
+          "expires_at": {
+            "format": "date-time",
+            "title": "Expires At",
+            "type": "string"
+          },
+          "qty": {
+            "title": "Qty",
+            "type": "integer"
+          },
+          "reservation_id": {
+            "title": "Reservation Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "reservation_id",
+          "expires_at",
+          "qty"
+        ],
+        "title": "ReserveResponse",
+        "type": "object"
+      },
+      "SeedRequest": {
+        "properties": {
+          "product_id": {
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Product Id",
+            "type": "string"
+          },
+          "stock": {
+            "minimum": 0.0,
+            "title": "Stock",
+            "type": "integer"
+          },
+          "store_id": {
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Store Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "store_id",
+          "product_id",
+          "stock"
+        ],
+        "title": "SeedRequest",
+        "type": "object"
+      },
+      "StockLevel": {
+        "properties": {
+          "available": {
+            "title": "Available",
+            "type": "integer"
+          },
+          "product_id": {
+            "title": "Product Id",
+            "type": "string"
+          },
+          "store_id": {
+            "title": "Store Id",
+            "type": "string"
+          },
+          "total": {
+            "title": "Total",
+            "type": "integer"
+          },
+          "version": {
+            "title": "Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "store_id",
+          "product_id",
+          "total",
+          "available",
+          "version"
+        ],
+        "title": "StockLevel",
+        "type": "object"
+      }
+    },
+    "securitySchemes": {
+      "InternalToken": {
+        "description": "Shared secret between services. Calls without it get 401 UNAUTHORIZED_SERVICE.",
+        "in": "header",
+        "name": "x-internal-token",
+        "type": "apiKey"
+      }
+    }
+  },
+  "info": {
+    "title": "Blinkut inventory service",
+    "version": "1.0.0"
+  },
+  "openapi": "3.1.0",
+  "paths": {
+    "/internal/eval/seed": {
+      "post": {
+        "operationId": "seed_internal_eval_seed_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SeedRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StockLevel"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "description": "Missing or wrong x-internal-token (UNAUTHORIZED_SERVICE)"
+          }
+        },
+        "security": [
+          {
+            "InternalToken": []
+          }
+        ],
+        "summary": "Seed"
+      }
+    },
+    "/internal/reservations/{reservation_id}": {
+      "get": {
+        "operationId": "get_reservation_internal_reservations__reservation_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "reservation_id",
+            "required": true,
+            "schema": {
+              "title": "Reservation Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Reservation"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "description": "Missing or wrong x-internal-token (UNAUTHORIZED_SERVICE)"
+          }
+        },
+        "security": [
+          {
+            "InternalToken": []
+          }
+        ],
+        "summary": "Get Reservation"
+      }
+    },
+    "/internal/reservations/{reservation_id}/checkout": {
+      "post": {
+        "operationId": "hold_for_checkout_internal_reservations__reservation_id__checkout_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "reservation_id",
+            "required": true,
+            "schema": {
+              "title": "Reservation Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/HoldRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Reservation"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "description": "Missing or wrong x-internal-token (UNAUTHORIZED_SERVICE)"
+          }
+        },
+        "security": [
+          {
+            "InternalToken": []
+          }
+        ],
+        "summary": "Hold For Checkout"
+      }
+    },
+    "/internal/reservations/{reservation_id}/confirm": {
+      "post": {
+        "operationId": "confirm_internal_reservations__reservation_id__confirm_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "reservation_id",
+            "required": true,
+            "schema": {
+              "title": "Reservation Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Reservation"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "description": "Missing or wrong x-internal-token (UNAUTHORIZED_SERVICE)"
+          }
+        },
+        "security": [
+          {
+            "InternalToken": []
+          }
+        ],
+        "summary": "Confirm"
+      }
+    },
+    "/internal/reservations/{reservation_id}/release": {
+      "post": {
+        "operationId": "release_internal_reservations__reservation_id__release_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "reservation_id",
+            "required": true,
+            "schema": {
+              "title": "Reservation Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/ReleaseRequest"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Body"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Reservation"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "description": "Missing or wrong x-internal-token (UNAUTHORIZED_SERVICE)"
+          }
+        },
+        "security": [
+          {
+            "InternalToken": []
+          }
+        ],
+        "summary": "Release"
+      }
+    },
+    "/internal/reserve": {
+      "post": {
+        "operationId": "reserve_internal_reserve_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReserveRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReserveResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "description": "Missing or wrong x-internal-token (UNAUTHORIZED_SERVICE)"
+          }
+        },
+        "security": [
+          {
+            "InternalToken": []
+          }
+        ],
+        "summary": "Reserve"
+      }
+    }
+  }
+}

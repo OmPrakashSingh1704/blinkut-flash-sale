@@ -2,6 +2,7 @@
 service-to-service calls."""
 
 import asyncio
+import hmac
 import uuid
 from collections.abc import Awaitable, Callable
 from contextlib import asynccontextmanager
@@ -65,10 +66,63 @@ service_client = ServiceClient()
 Task = Callable[[], Awaitable[None]]
 
 
+# Always reachable without the internal token: probes, metrics and API docs.
+OPEN_PATHS = frozenset({"/healthz", "/metrics", "/docs", "/docs/oauth2-redirect", "/redoc", "/openapi.json"})
+
+# A missing or malformed header gets the same answer the service would give.
+HEADER_ERRORS = {
+    "idempotency-key": (400, "IDEMPOTENCY_KEY_REQUIRED", "Send an Idempotency-Key header (1 to 200 characters)"),
+    "x-signature": (401, "INVALID_SIGNATURE", "Send a valid X-Signature header"),
+}
+
+
+def _finish_openapi(app: FastAPI, internal_auth: bool, open_paths: frozenset[str]) -> None:
+    """Adjusts the generated spec to match how requests are really handled:
+
+    - FastAPI documents a 422 "Validation Error" on every route, but bad input gets
+      400 here, so that default is removed unless a route declares its own 422.
+    - Internal services declare the x-internal-token header as a security scheme on
+      every route that requires it."""
+    original = app.openapi
+
+    def openapi():
+        if app.openapi_schema:
+            return app.openapi_schema
+        spec = original()
+        for operations in spec.get("paths", {}).values():
+            for operation in operations.values():
+                responses = operation.get("responses", {})
+                if responses.get("422", {}).get("description") == "Validation Error":
+                    del responses["422"]
+        for name in ("HTTPValidationError", "ValidationError"):
+            spec.get("components", {}).get("schemas", {}).pop(name, None)
+        if internal_auth:
+            spec.setdefault("components", {}).setdefault("securitySchemes", {})["InternalToken"] = {
+                "type": "apiKey", "in": "header", "name": "x-internal-token",
+                "description": "Shared secret between services. Calls without it get 401 UNAUTHORIZED_SERVICE.",
+            }
+            for path, operations in spec.get("paths", {}).items():
+                if path in open_paths:
+                    continue
+                for operation in operations.values():
+                    operation["security"] = [{"InternalToken": []}]
+                    operation.setdefault("responses", {})["401"] = {
+                        "description": "Missing or wrong x-internal-token (UNAUTHORIZED_SERVICE)"}
+        app.openapi_schema = spec
+        return spec
+
+    app.openapi = openapi
+
+
 def create_app(title: str, *, internal_auth: bool = True, use_db: bool = True,
-               background: list[Task] | None = None) -> FastAPI:
+               background: list[Task] | None = None, public_paths: frozenset[str] = frozenset(),
+               description: str | None = None) -> FastAPI:
     """A FastAPI app with correlation IDs, request logs, RED metrics, health checks,
-    internal-service auth and lifecycle for the shared clients."""
+    internal-service auth and lifecycle for the shared clients.
+
+    With internal_auth, every route requires the x-internal-token header except
+    health, metrics, docs and the given public_paths (e.g. a webhook that is
+    authenticated by its own signature)."""
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
@@ -85,7 +139,9 @@ def create_app(title: str, *, internal_auth: bool = True, use_db: bool = True,
         if use_db:
             await db.close()
 
-    app = FastAPI(title=title, version=f"{settings.api_version}.0.0", lifespan=lifespan)
+    app = FastAPI(title=title, version=f"{settings.api_version}.0.0", lifespan=lifespan, description=description)
+    open_paths = OPEN_PATHS | public_paths
+    _finish_openapi(app, internal_auth, open_paths)
 
     @app.middleware("http")
     async def observe(request: Request, call_next):
@@ -96,9 +152,10 @@ def create_app(title: str, *, internal_auth: bool = True, use_db: bool = True,
         started = loop.time()
         status = 500
         try:
-            if internal_auth and request.url.path.startswith("/internal/") \
-                    and request.headers.get("x-internal-token") != settings.internal_token:
-                response = JSONResponse({"error": "UNAUTHORIZED_SERVICE"}, status_code=401)
+            if internal_auth and request.url.path not in open_paths \
+                    and not hmac.compare_digest(request.headers.get("x-internal-token", "").encode(), settings.internal_token.encode()):
+                response = JSONResponse({"error": "UNAUTHORIZED_SERVICE",
+                                         "message": "Internal route: send x-internal-token"}, status_code=401)
             else:
                 response = await call_next(request)
             status = response.status_code
@@ -121,7 +178,13 @@ def create_app(title: str, *, internal_auth: bool = True, use_db: bool = True,
 
     @app.exception_handler(RequestValidationError)
     async def bad_request(_request: Request, err: RequestValidationError):
-        return JSONResponse({"error": "BAD_REQUEST", "message": str(err.errors()[:3])}, status_code=400)
+        errors = err.errors()
+        for e in errors:
+            loc = e.get("loc", ())
+            if len(loc) == 2 and loc[0] == "header" and str(loc[1]).lower() in HEADER_ERRORS:
+                status, code, message = HEADER_ERRORS[str(loc[1]).lower()]
+                return JSONResponse({"error": code, "message": message}, status_code=status)
+        return JSONResponse({"error": "BAD_REQUEST", "message": str(errors[:3])}, status_code=400)
 
     @app.exception_handler(Exception)
     async def unhandled(request: Request, _err: Exception):
