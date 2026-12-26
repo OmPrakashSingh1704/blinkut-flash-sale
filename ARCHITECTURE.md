@@ -19,7 +19,7 @@ flowchart LR
   inv & co & cat & notif --- pg[(Postgres<br/>schema per service)]
 ```
 
-Observability runs beside it: Prometheus scrapes every service, Vector ships every container's JSON logs to Loki, Grafana shows both, and the ops copilot (an MCP server) reads both to explain incidents. See [docs/observability.md](docs/observability.md).
+Observability runs beside it: Prometheus scrapes every service, Vector ships every container's JSON logs to Loki, Grafana shows both (plus CloudFront's own request and error counts from CloudWatch), and the ops copilot (an MCP server) reads Prometheus and Loki to explain incidents. See [docs/observability.md](docs/observability.md).
 
 ## Data model
 
@@ -53,13 +53,15 @@ Observability runs beside it: Prometheus scrapes every service, Vector ships eve
 
 - Per-user token bucket and a per-item admission bucket (the waiting room) in Redis, both answering 429 with `Retry-After`.
 - Per-instance cap on in-flight upstream calls (backpressure), 429 when full.
+- **Caddy's in-flight cap.** Beyond 256 requests in flight to the gateway (`GATEWAY_MAX_INFLIGHT`), Caddy answers 429 itself, with `Retry-After` spread over 2–6 s, instead of queueing without limit. Checkout, webhooks and product-page reads are exempt. Without it, a 10,500-buyer crowd made Caddy hold 728 MB of waiting requests and the server swapped.
+- **Spread retries.** Every 429 carries a random `Retry-After` of 2–6 s, so a refused crowd comes back spread out rather than all in the next second.
 - **Queue-time shedding.** Caddy stamps each request's arrival (`X-Request-Start`); the gateway answers 429 at once for anything that already waited over 500 ms, before doing any work. Caddy holds a bounded pool of connections to the gateway, so a spike queues cheaply in Caddy instead of overflowing the gateway's accept queue.
 - **Shedding by priority.** Checkout and payment webhooks are never shed: only buyers holding stock can check out, so that traffic is bounded by the stock, and turning it away would let holds expire unsold. Catalog reads and new reserves are shed first.
-- Sold-out items are flagged in Redis for one second, so repeat attempts skip Postgres.
-- CloudFront in front: TLS ends at the edge, and public product pages are cached there for about a second (keyed on query string and `API-Version`). Everything else passes through uncached.
+- Sold-out items are flagged in Redis for one second. The gateway checks the flag first and answers 409 itself, so after a sell-out the crowd's attempts never reach inventory or Postgres.
+- CloudFront in front: TLS ends at the edge, and public product pages are cached there for about a second (keyed on query string and `API-Version`). Everything else passes through uncached. Pages are sent with `stale-while-revalidate=10, stale-if-error=60`, so readers get the previous copy while the edge refreshes it, or while the server is failing, instead of all waiting on one refresh.
 - The gateway answers fresh cached catalog pages straight from Redis (one round trip) and calls the catalog only on a miss.
 - The catalog serves from its own table and a Redis cache. It never calls inventory, so it stays up when inventory is slow.
-- Paginated catalog pages are cached per store version; any stock change bumps the version, retiring every page at once.
+- Paginated catalog pages are cached per store version; any stock change bumps the version, retiring every page at once. Because of that, the page TTL (15 s) only matters if a bump is lost; at 2 s, a sale across 500 stores rebuilt ~126 unchanged pages a second.
 - **Cache stampede protection.** During a sale the version changes constantly, so misses are frequent. Concurrent misses in one process share a single query (single-flight). Across instances only the holder of a short Redis lock rebuilds a page, and everyone else gets the last good copy (stale-while-revalidate, kept 60 s). Fresh entries get ±20% TTL jitter so they don't expire together. Checkout's price lookups are single-flighted too.
 - If Redis is down, limits fail open and caches are skipped; correctness rests on Postgres alone.
 
@@ -73,8 +75,14 @@ Observability runs beside it: Prometheus scrapes every service, Vector ships eve
 
 ## What breaks first at 10x
 
-Measured on the live deployment (one 2-vCPU server, [`docs/load-test.md`](docs/load-test.md)): with CloudFront serving reads, the opening rush of reserves (which must all reach the server) is the limit; directly, the two cores fill with the gateway and TLS. Inventory and Postgres stay under 35%. So, in order:
+Measured on the live deployment (one 2-vCPU `t3.small`, [`docs/load-test.md`](docs/load-test.md)). Inventory, Postgres and the hot stock row were never the limit; correctness (zero oversell) held in every run, including the ones that collapsed.
 
-1. More cores or a second server for the gateway. It is stateless; limits and the waiting room are already shared through Redis.
-2. A real admission queue for reserves instead of shedding retries.
-3. Then the single hot stock row: split an item's stock across several rows (buckets) and draw from them in turn, and move admission to a real queue.
+- **One hot item** (everyone after the same 500 units): about 18,000 requests/s. CloudFront answers ~95% of requests (product pages), so the limit is Caddy terminating TLS for the CDN's 10,000+ connections on two cores. The gateway sits near 5% CPU.
+- **The brief's sale** (500 stores × 20 products): about 1,250 requests/s at 3,600 buyers, with 0.01% errors. Hundreds of distinct pages change constantly, so about 4 in 5 requests reach the server. The two cores fill with the gateway (~80%) and Caddy (~50%). At 10,500 buyers the server ran out of memory and the run collapsed.
+
+In order, what to do next:
+
+1. **More cores or a second server.** The gateway is stateless; the rate limits, waiting room and sold-out flag are already shared through Redis. Moving TLS off the box (a load balancer) frees Caddy's share.
+2. **Push stock changes to the edge instead of re-reading pages.** Today every reserve retires the store's pages and the next reader rebuilds them; serving availability as a small, separately cached document (or patching cached pages from the outbox events) would keep page reads off the gateway.
+3. **A real admission queue for reserves** (places in line, admitted at the rate inventory takes them) instead of shedding retries.
+4. **Then the hot stock row** for a single item at about 10x: split its stock across several rows and draw from them in turn.

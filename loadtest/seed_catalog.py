@@ -6,6 +6,7 @@ each, plus buyer tokens, through /api/eval/setup. Writes the file Locust reads
         --stock 5 --users 10000 --out seed.json
 
 500 stores x 20 products x 5 units = 50,000 units, the brief's numbers.
+The live demo catalog is the same with --prefix "" --users 0.
 """
 
 import argparse
@@ -23,13 +24,17 @@ async def main() -> None:
     p.add_argument("--products", type=int, default=20)
     p.add_argument("--stock", type=int, default=5)
     p.add_argument("--users", type=int, default=10_000)
-    p.add_argument("--prefix", default="wide")
+    p.add_argument("--prefix", default="wide", help='"" for the demo catalog (store_1, prod_1, ...)')
     p.add_argument("--concurrency", type=int, default=48)
     p.add_argument("--out", required=True)
     args = p.parse_args()
 
-    stores = [f"{args.prefix}_store_{i:03d}" for i in range(1, args.stores + 1)]
-    products = [f"{args.prefix}_prod_{j:02d}" for j in range(1, args.products + 1)]
+    if args.prefix:  # load-test items, kept apart from the demo catalog
+        stores = [f"{args.prefix}_store_{i:03d}" for i in range(1, args.stores + 1)]
+        products = [f"{args.prefix}_prod_{j:02d}" for j in range(1, args.products + 1)]
+    else:  # the demo catalog: store_1..store_N, prod_1..prod_M
+        stores = [f"store_{i}" for i in range(1, args.stores + 1)]
+        products = [f"prod_{j}" for j in range(1, args.products + 1)]
     items = [(s, pr) for s in stores for pr in products]
     gate = asyncio.Semaphore(args.concurrency)
     failed: list[tuple[str, str, str]] = []

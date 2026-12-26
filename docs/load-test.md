@@ -85,25 +85,55 @@ Same `t3.small`, through CloudFront, 500 units, after each fix in the table belo
 | 10,500 | 2,701 | 6.4 s | 16 s | 8.7% | — | 0 | after the in-flight cap: Caddy CPU, ~60% of it garbage collection |
 | 10,500 | 4,709 | 4.1 s | 16 s | 19.5% | — | 0 | after GC and TLS tuning: product pages 504 (readers waiting on refreshes) |
 | 10,500 | **17,985** | 220 ms | 3.1 s | 1.6% | 296 / 500 | 0 | after stale serving: Caddy at 2 cores with ~10,000 CDN connections |
+| 10,500 | **18,284** | 250 ms | 3.4 s | **0.004%** | **490 / 500** | 0 | after the gateway answers "sold out" itself (fix 10): Caddy at ~2 cores, the gateway ~1% |
 | 21,000 | 6,482 | 8.9 s | 30 s | 56.8% | 412 / 500 | 0 | past the ceiling: Caddy saturated, CDN timeouts |
 
-**Ceiling: about 18,000 requests/s for this mix on one 2-vCPU server; 11,500 with no errors and nearly every unit sold.** Beyond that the limit is Caddy terminating TLS for the CDN's connections (10,000+ of them, one set of buffers each) on two cores, not the application: at the peak the gateway used 5% CPU and Postgres 2–13%. Zero oversell held in every run, including the collapsed ones.
+**Ceiling: about 18,000 requests/s for this mix on one 2-vCPU server, now with 0.004% errors (115 of 3,209,876 requests) and 490 of 500 units sold.** Beyond that the limit is Caddy terminating TLS for the CDN's connections (10,000+ of them, one set of buffers each) on two cores, not the application: at the peak the gateway used 5% CPU and Postgres 2–13%. Zero oversell held in every run, including the collapsed ones.
 
-At 10,500 buyers correctness held but sales did not: 182 of 478 holds were not converted (about 57 simulated payment failures, the rest checkouts refused with 503 under load), and their units came back after every other buyer had been told "sold out".
+Before fix 10, at 10,500 buyers correctness held but sales did not: 182 of 478 holds were not converted (about 57 simulated payment failures, the rest checkouts refused with 503 under load), and their units came back after every other buyer had been told "sold out". After it, the same run sold 490 of 500; the last 10 were held by buyers whose simulated payments were still settling, and the database check found every unit accounted for.
 
 | # | Found (10,500 buyers) | Fix |
 |---|---|---|
 | 7 | Caddy queued every request waiting for the gateway, without limit: 728 MB, the server swapped 1.9 GB, CloudFront answered 504 even for cached pages. | Caddy refuses at once (429, `Retry-After` spread 2–6 s) beyond 256 requests in flight to the gateway (`GATEWAY_MAX_INFLIGHT`). Checkout, webhooks and product-page GETs are not capped. Container memory limit. |
 | 8 | A CPU profile of Caddy (`/debug/pprof`): ~60% garbage collection (a 200 MiB soft limit just above its live heap), ~18% TLS handshakes with the post-quantum X25519MLKEM768 exchange, ~7% logging each capped request with all its headers. | `GOGC=400` with a 300 MiB limit; classic `x25519` / P-256 key exchange; handler errors not logged. |
 | 9 | 107k product-page reads failed with 504: CloudFront collapses all readers of a page onto one refresh, and a busy origin made them all wait. | Product pages send `public, max-age=1, stale-while-revalidate=10, stale-if-error=60`: the CDN serves the previous page while refreshing or while the origin fails. 4,709 → 17,985 requests/s. |
+| 10 | Checkouts and reserves failed with 503 (inventory timing out on a starved CPU), mostly after the sell-out: every sold-out attempt still went gateway → inventory → Postgres. | The sold-out flag (Redis, 1 s) moved into shared code; the gateway checks it first and answers 409 itself. 9,941 sold-out answers that run, none reaching inventory. Errors 1.6% → 0.004%; sold 296 → 490 of 500. |
+
+## The brief's sale: 500 stores × 20 products
+
+The runs above are the hardest case for stock (one item) but the easiest for the server: everyone reads the same page, which CloudFront answers. The brief's sale is 500 stores × 20 products × 5 units (50,000 units). Buyers there spread across hundreds of pages that each change every few seconds, so far more of the traffic reaches the server.
+
+Each buyer (`WideBuyer` in `loadtest/locustfile.py`) opens a random store's product page, reserves a product the page shows in stock, checks out, and polls the order until it is confirmed or cancelled. A 409 here is correct too: the page was a moment old. Catalog seeded with `loadtest/seed_catalog.py`; same server, 7 load machines, 3 minutes.
+
+| Buyers | Requests/s | p50 | p95 | p99 | Errors | Reserves won | Notes |
+|---|---|---|---|---|---|---|---|
+| 10,500 | 309 | 28 s | 60 s | 70 s | 38% | 387 | collapsed: out of memory |
+| 3,600 | 1,182 | 230 ms | 1.3 s | 4.1 s | 0.61% | 1,083 | 1,345 product pages 503 |
+| 3,600 | **1,259** | 240 ms | 1.3 s | 3.3 s | **0.012%** | **2,051** | after fix 11 |
+
+Database check after all three runs, over all 10,000 items: 3,061 units sold, 0 items oversold, no stock row out of range, and every unit accounted for (sold + held + available = 50,000).
+
+**About 4 in 5 requests reached the server** (in the hot-item test, about 1 in 100). At 3,600 buyers the two cores were full: gateway ~80%, Caddy ~50%, catalog ~20-40%. Most reserves were refused by Caddy's in-flight cap (429, retried 2–6 s later), so buyers spent their time waiting rather than failing.
+
+| # | Found | Fix |
+|---|---|---|
+| 11 | 96% of catalog page reads missed the cache, and 49,588 requests were shed on queue time. Pages expired after 2 s even though every stock change already retires a store's pages (by bumping its version), so 500 busy stores meant ~126 needless rebuilds a second. | Page TTL 2 s → 15 s (`CATALOG_CACHE_TTL_MS`); the version bump still retires a page the moment stock changes. Errors 0.61% → 0.012%, reserves won 1,083 → 2,051. |
+
+**10,500 buyers is past this server's limit for this mix** and is not fixed. The server ran out of memory: Caddy at its 400 MiB limit, 1 GB of swap in use, 70% of CPU time waiting on disk, and CloudFront timing out on product pages (504). The server recovered by itself afterwards. Making it work needs the first two items below.
 
 ## What breaks first
 
-Through CloudFront, reads no longer reach the server, so the limit is the opening rush of reserves, which must all reach the origin. With the crowd's retries spread out, 3,600 buyers fit; a larger crowd or a hotter opening second would again fill the two cores. Memory is the other limit: with the observability stack the 2 GB server used about 770 MB of swap during the run. Direct, the server's two cores are full (gateway plus Caddy's TLS). The hot stock row is not yet the limit; inventory and Postgres stay under 35%. In order:
+The two cores and 2 GB of the one server; never inventory, Postgres or the hot stock row (under 35% CPU in every run).
 
-1. **More cores or a second server** for the gateway (already 2 processes, stateless; the rate limits and the waiting room are shared through Redis).
-2. **A real admission queue for reserves** (hand out places in line and let buyers in at the rate inventory can take) instead of shedding retries.
-3. **Then the hot stock row** for a single item at about 10x. Split its stock across several rows (buckets) and draw from them in turn.
+- **One hot item:** Caddy terminating TLS for CloudFront's 10,000+ connections, at about 18,000 requests/s.
+- **The brief's sale:** the gateway rebuilding and serving pages that change every few seconds, then memory, between 3,600 and 10,500 buyers.
+
+In order:
+
+1. **More cores or a second server.** The gateway is stateless (2 processes); rate limits, the waiting room and the sold-out flag are shared through Redis. A load balancer terminating TLS would take Caddy's share off the box.
+2. **Keep page reads off the gateway:** serve availability as a small, separately cached document, or patch cached pages from the outbox events, rather than rebuilding a store's pages after every reserve.
+3. **A real admission queue for reserves** (places in line, admitted at the rate inventory takes them) instead of shedding retries.
+4. **Then the hot stock row** for a single item at about 10x. Split its stock across several rows and draw from them in turn.
 
 ## Reproduce
 
@@ -113,6 +143,13 @@ From several AWS machines (how the 11,540 requests/s run was made):
 bash loadtest/aws_loadgen.sh up 3
 HOST=https://<deployment> USERS=3600 STOCK=500 DURATION=3m bash loadtest/aws_loadgen.sh run
 bash loadtest/aws_loadgen.sh down
+```
+
+The brief's sale (seeds 500 stores × 20 products × 5 units first; `SEED_FILE=<results dir>/seed.json` reuses an earlier catalog):
+
+```bash
+SCENARIO=wide USER_CLASS=WideBuyer HOST=https://<deployment> USERS=3600 STOCK=5 STORES=500 PRODUCTS=20 \
+  DURATION=3m bash loadtest/aws_loadgen.sh run
 ```
 
 From one machine:

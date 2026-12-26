@@ -70,6 +70,16 @@ curl -X POST localhost:3000/api/eval/setup -H 'content-type: application/json' \
 
 It returns `{"users":[{"id":"usr_...","token":"..."}]}`. Send the token as `Authorization: Bearer <token>`.
 
+The live deployment is seeded with the brief's catalog: `store_1` … `store_500`, each with `prod_1` … `prod_20`, 5 units each (`python loadtest/seed_catalog.py --host <url> --prefix "" --users 0 --out seed.json`). For example:
+
+```bash
+curl https://d2g91dbyo2ja5t.cloudfront.net/api/stores/store_1/products
+TOKEN=$(curl -s -X POST https://d2g91dbyo2ja5t.cloudfront.net/api/eval/setup -H 'content-type: application/json' \
+  -d '{"store_id":"store_1","product_id":"prod_1","stock":5,"users":1}' | python -c "import sys,json; print(json.load(sys.stdin)['users'][0]['token'])")
+curl -X POST https://d2g91dbyo2ja5t.cloudfront.net/api/cart/reserve -H "Authorization: Bearer $TOKEN" \
+  -H 'content-type: application/json' -d '{"store_id":"store_1","product_id":"prod_1","qty":1}'
+```
+
 ## API
 
 | Method | Path | Notes |
@@ -100,11 +110,12 @@ The concurrency tests hammer one item with 600 simultaneous buyers and check tha
 | Run | Requests/s | p95 | Error rate | Units sold | Oversell |
 |---|---|---|---|---|---|
 | Flash sale at scale: 3,600 buyers, 500 units, 3 min | **11,540** | 230 ms | 0.000% | 485 / 500 | 0 |
-| Ceiling: 10,500 buyers, 500 units, 3 min | **17,985** | 220 ms | 1.6% | 296 / 500 | 0 |
+| Ceiling: 10,500 buyers, 500 units, 3 min | **18,284** | 250 ms | 0.004% | 490 / 500 | 0 |
+| The brief's sale: 3,600 buyers, 500 stores × 20 products × 5 units, 3 min | 1,259 (4 in 5 reach the server) | 1.3 s | 0.012% | 3,061 / 50,000 over 3 runs | 0 of 10,000 items |
 | Flash spike: 2,000 buyers, 500 units | 2,139 | 1.2 s | 0.01% | 478 / 500 | 0 |
 | Sustained: 300 buyers | 1,130 | 220 ms | 0.00% | — | 0 |
 
-One 2-vCPU `t3.small` behind CloudFront, load generated from AWS machines in the same region (3 machines for the 3,600-buyer run). Setup, the database check, and the problems the test found and how each was fixed: [`docs/load-test.md`](docs/load-test.md).
+One 2-vCPU `t3.small` behind CloudFront, load generated from AWS machines in the same region (3 machines for the 3,600-buyer hot-item run, 7 for the others). The hot-item runs are mostly product-page reads that CloudFront answers; in the brief's sale hundreds of pages change constantly, so most requests reach the server. Setup, the database check, and the problems the test found and how each was fixed: [`docs/load-test.md`](docs/load-test.md).
 
 ## Feature status
 
@@ -115,9 +126,25 @@ One 2-vCPU `t3.small` behind CloudFront, load generated from AWS machines in the
 | M3 Checkout saga, mock provider, compensation, idempotency | Done |
 | M4 Outbox, idempotent consumers, per-product ordering, replay | Done (`tools.replay_catalog`) |
 | M5 Rate limit, waiting room, backpressure, caching | Done; overload sheds by queue time, never checkout or webhooks |
-| M6 Load test | Done, on the live deployment: **11,540 requests/s** with 3,600 buyers, **0 errors**, p95 230 ms, **0 oversell**; 2,000-buyer spike from one machine: 0.01% errors, p95 1.2 s. Details: [`docs/load-test.md`](docs/load-test.md) |
+| M6 Load test | Done, on the live deployment: **11,540 requests/s** with 3,600 buyers, **0 errors**, p95 230 ms, **0 oversell**; ceiling **18,284 requests/s** at 0.004% errors; the brief's 500-store sale at 3,600 buyers: 0.012% errors, 0 oversell across 10,000 items. Details: [`docs/load-test.md`](docs/load-test.md) |
 | M7 Correlated logs, RED metrics | Done: JSON logs with correlation ids shipped to Loki; RED, dependency and business metrics in Prometheus |
 | M7 Dashboard, ops copilot / MCP server | Done: Grafana dashboard; MCP server with `explain_errors`, `service_health`, `query_metrics`, `search_logs`, `trace_request`, `order_timeline`. [`docs/observability.md`](docs/observability.md) |
 | G1 Chaos test | Done: `scripts/chaos_check.py` stops inventory mid-sale; runs in CI, and passed on the live deployment (60 s outage, **0 oversell**, every order settled, copilot named inventory as the cause) |
 | G2 Dead-letter queue and replay tool | Done (`tools.dlq`, `tools.replay_stream`) |
 | Bonus | Not started |
+
+## AI usage log
+
+I used an AI coding assistant (Claude Code) throughout, as a pair programmer: it wrote code, tests and scripts to my instructions, ran them, and reported results; I made the design calls and reviewed what went in.
+
+| Area | What the assistant did | What I decided or changed |
+|---|---|---|
+| Brief and scaffolding | Read the brief, listed the required endpoints, scaffolded the services | Python and FastAPI; one models file per service, services used through single instances |
+| Correctness | Wrote the conditional reserve `UPDATE`, saga, outbox and the concurrency tests | Asked for cache-stampede protection, the saga, rate limiting and idempotency to be covered explicitly; questioned read replicas, gRPC vs HTTP and replayability, which led to the stream replay and DLQ tools |
+| API | Added versioning and OpenAPI export | Asked for API versioning |
+| Deployment | Wrote the Docker, Caddy and AWS scripts, ran the deploys | Chose AWS, the instance size and region, kept everything in one repo |
+| Performance | Ran the load tests, profiled (py-spy, pprof) and proposed fixes; each fix in `docs/load-test.md` came from a measurement | Set the targets (7k, then 30k requests/s), chose which fixes to apply, asked for gzip, connection reuse and the brief's multi-store scenario |
+| Observability | Built the dashboard, the ops copilot (MCP server) and the chaos test | Asked for a hoverable request-rate graph and CloudFront's numbers in Grafana |
+| Bugs it found by testing | Missing `raise_for_status` breaking refunds (chaos test), a broken Vector config, double-counted errors in the copilot | — |
+
+Every result quoted in this repository was measured, not estimated; the commands to reproduce them are in `docs/load-test.md`.
