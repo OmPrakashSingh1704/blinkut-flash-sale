@@ -17,7 +17,19 @@ Latency and throughput count real HTTP requests only. A 409 (sold out) or 429 (s
 
 ## Results
 
-### Current: through CloudFront
+### Current: 3,600 buyers through CloudFront, from 3 load machines
+
+| Run | Buyers | Requests/s | p50 | p95 | p99 | Error rate | Shed (429) | Units sold | Oversell |
+|---|---|---|---|---|---|---|---|---|---|
+| **Flash sale at scale** | 3,600 (600/s ramp), 500 units, 3 min | **11,540** | 110 ms | **230 ms** | **470 ms** | **0.000%** (0 of 2,023,129) | 6,468 reserves, 1,100 other | 485 / 500 | **0** |
+
+Same single `t3.small` server. Load from 3 `c7i-flex.large` machines in the same region, 6 Locust processes with 600 buyers each, all on one item (`loadtest/aws_loadgen.sh`); percentiles are exact over all processes (`loadtest/merge_results.py` merges their latency histograms). Every buyer reserves, checks out what it got, and from then on keeps browsing the store's products. 3,055 buyers were told "sold out" (409); 60 units came back from failed or abandoned payments and 45 of them sold again. Database check afterwards: 485 sold + 15 available = 500, 0 held, 0 orders in flight, **0 oversold**.
+
+The p50 of 110 ms is mostly distance: the distribution uses `PriceClass_200` (edges in India, not Australia), so load machines in Sydney are served from Jakarta, about 105 ms away. Buyers in India are served from Mumbai.
+
+How the server keeps up: CloudFront serves the product pages, so nearly all of the 11,540 requests/s never reach it. It sees the reserve rush, checkouts, webhooks and order reads. Sampled 100 s in: 5% user CPU, 24% system, 33% waiting on disk (swap), 38% idle.
+
+### Earlier: one load machine through CloudFront
 
 CloudFront terminates TLS at the edge and caches the public product pages for about a second (keyed on the query string and `API-Version`). Everything else (reserve, checkout, webhooks, orders) passes straight through uncached, with all headers and the raw body.
 
@@ -48,7 +60,7 @@ The 70 released units are the simulated payment failures and lost webhooks (abou
 
 ## What the load test found, and the fixes
 
-Each row is the same 2,000-buyer spike, on the same server, after the fixes above it. Rows 0–4 ran direct; row 5 through CloudFront.
+Each row is the same 2,000-buyer spike, on the same server, after the fixes above it. Rows 0–4 ran direct; row 5 through CloudFront; row 6 is the 3,600-buyer run.
 
 | # | Found | Fix | p95 after |
 |---|---|---|---|
@@ -58,18 +70,29 @@ Each row is the same 2,000-buyer spike, on the same server, after the fixes abov
 | 3 | Only 191 of 500 units sold. Checkout was shed like any other request, so buyers holding stock were turned away and their holds expired. | Checkout and payment webhooks are never shed: only holders can check out, so that traffic is bounded by stock. Catalog reads and new reserves are shed first. | 2.0 s, 500 / 500 sold |
 | 4 | Catalog reads were most of the traffic and crossed two Python services (gateway, then catalog) for a page already in Redis; Starlette's `BaseHTTPMiddleware` was a large share of every service's CPU. | The gateway answers fresh cached pages from Redis itself, in one round trip (Lua), and calls the catalog only on a miss. Middleware rewritten as plain ASGI. Sustained: 368 → 683 requests/s, p95 790 → 410 ms. | 1.3 s |
 | 5 | The server's 2 cores were shared by one gateway process (a full core) and Caddy's TLS. | Gateway runs as 2 processes (metrics summed with Prometheus multiprocess mode): only +4% (683 → 708 requests/s), as the cores were nearly full. CloudFront in front: TLS at the edge and product pages cached there. Sustained 708 → 1,130 requests/s, p95 420 → 220 ms. | 1.2 s, p99 14 s → 3.1 s |
+| 6 | 3,600 buyers: a retry storm. 1,028 requests/s, p50 1.9 s, and the item never sold out. 205,493 requests were shed on queue time, and every one was told `Retry-After: 1`, so the whole crowd came back each second, together. The server was at 100% CPU, mostly not in our code: Caddy 65% (logging every request as JSON) and Vector 21% (shipping those lines), against 32% for the gateway. | Refused clients get a random `Retry-After` of 2–6 s (the waiting room: the bucket's wait plus 0–2 s), so retries arrive spread out. Caddy's access log removed (the gateway logs failures with correlation ids; metrics count every request). Shed requests are labelled `(shed)` in metrics. 1,028 → **11,540 requests/s**; shed reserves 164,542 → 6,468; sold out normally. | 230 ms, p99 470 ms |
 
 Zero oversell held in every run, including the broken ones. It rests on the conditional `UPDATE` and the `CHECK (available >= 0)` constraint, not on any of the load protections.
 
 ## What breaks first
 
-Through CloudFront, reads no longer reach the server, so the limit is the opening rush of reserves, which must all reach the origin: that is where the p95 and the remaining 503s come from. Direct, the server's two cores are full (gateway plus Caddy's TLS). The hot stock row is not yet the limit; inventory and Postgres stay under 35%. In order:
+Through CloudFront, reads no longer reach the server, so the limit is the opening rush of reserves, which must all reach the origin. With the crowd's retries spread out, 3,600 buyers fit; a larger crowd or a hotter opening second would again fill the two cores. Memory is the other limit: with the observability stack the 2 GB server used about 770 MB of swap during the run. Direct, the server's two cores are full (gateway plus Caddy's TLS). The hot stock row is not yet the limit; inventory and Postgres stay under 35%. In order:
 
 1. **More cores or a second server** for the gateway (already 2 processes, stateless; the rate limits and the waiting room are shared through Redis).
 2. **A real admission queue for reserves** (hand out places in line and let buyers in at the rate inventory can take) instead of shedding retries.
 3. **Then the hot stock row** for a single item at about 10x. Split its stock across several rows (buckets) and draw from them in turn.
 
 ## Reproduce
+
+From several AWS machines (how the 11,540 requests/s run was made):
+
+```bash
+bash loadtest/aws_loadgen.sh up 3
+HOST=https://<deployment> USERS=3600 STOCK=500 DURATION=3m bash loadtest/aws_loadgen.sh run
+bash loadtest/aws_loadgen.sh down
+```
+
+From one machine:
 
 ```bash
 STOCK=500 EVAL_USERS=2000 STORE_ID=spike locust -f loadtest/locustfile.py --headless \

@@ -99,10 +99,11 @@ The concurrency tests hammer one item with 600 simultaneous buyers and check tha
 
 | Run | Requests/s | p95 | Error rate | Units sold | Oversell |
 |---|---|---|---|---|---|
+| Flash sale at scale: 3,600 buyers, 500 units, 3 min | **11,540** | 230 ms | 0.000% | 485 / 500 | 0 |
 | Flash spike: 2,000 buyers, 500 units | 2,139 | 1.2 s | 0.01% | 478 / 500 | 0 |
 | Sustained: 300 buyers | 1,130 | 220 ms | 0.00% | — | 0 |
 
-One 2-vCPU server behind CloudFront, load generated from the same AWS region. Setup, the database check, and the problems the test found and how each was fixed: [`docs/load-test.md`](docs/load-test.md).
+One 2-vCPU `t3.small` behind CloudFront, load generated from AWS machines in the same region (3 machines for the 3,600-buyer run). Setup, the database check, and the problems the test found and how each was fixed: [`docs/load-test.md`](docs/load-test.md).
 
 ## Feature status
 
@@ -113,7 +114,7 @@ One 2-vCPU server behind CloudFront, load generated from the same AWS region. Se
 | M3 Checkout saga, mock provider, compensation, idempotency | Done |
 | M4 Outbox, idempotent consumers, per-product ordering, replay | Done (`tools.replay_catalog`) |
 | M5 Rate limit, waiting room, backpressure, caching | Done; overload sheds by queue time, never checkout or webhooks |
-| M6 Load test | Done, on the live deployment: 2,000-buyer spike: **0 oversell**, **0.01% errors**, p95 1.2 s (shedding the excess with 429 + `Retry-After`); sustained 1,130 requests/s at p95 220 ms. Details: [`docs/load-test.md`](docs/load-test.md) |
+| M6 Load test | Done, on the live deployment: **11,540 requests/s** with 3,600 buyers, **0 errors**, p95 230 ms, **0 oversell**; 2,000-buyer spike from one machine: 0.01% errors, p95 1.2 s. Details: [`docs/load-test.md`](docs/load-test.md) |
 | M7 Correlated logs, RED metrics | Done: JSON logs with correlation ids shipped to Loki; RED, dependency and business metrics in Prometheus |
 | M7 Dashboard, ops copilot / MCP server | Done: Grafana dashboard; MCP server with `explain_errors`, `service_health`, `query_metrics`, `search_logs`, `trace_request`, `order_timeline`. [`docs/observability.md`](docs/observability.md) |
 | G1 Chaos test | Done: `scripts/chaos_check.py` stops inventory mid-sale; runs in CI, and passed on the live deployment (60 s outage, **0 oversell**, every order settled, copilot named inventory as the cause) |
