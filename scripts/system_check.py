@@ -232,7 +232,7 @@ class SystemCheck:
                 print(f"PASS  {name}: {detail}", flush=True)
             except Exception as err:
                 self.results.append((name, False, str(err)))
-                print(f"FAIL  {name}: {err or type(err).__name__}", flush=True)
+                print(f"FAIL  {name}: {type(err).__name__}: {err}", flush=True)
         await self.http.aclose()
         failed = [r for r in self.results if not r[1]]
         print(f"\n{len(self.results) - len(failed)} passed, {len(failed)} failed")

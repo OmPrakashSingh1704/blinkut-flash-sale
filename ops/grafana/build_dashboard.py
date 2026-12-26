@@ -47,20 +47,39 @@ def prom(expr: str, legend: str = "") -> dict:
 def build() -> dict:
     row("Overview")
     stat = {"reduceOptions": {"calcs": ["lastNotNull"]}, "colorMode": "value", "graphMode": "area"}
-    panel("stat", "Requests/s (gateway)", [prom(
-        'sum(rate(http_request_duration_seconds_count{service="gateway",route!~"/metrics|/healthz"}[1m]))')],
-        w=4, h=5, x=0, unit="reqps", options=stat)
-    panel("stat", "5xx error rate", [prom(
-        f'sum(rate(http_request_duration_seconds_count{{status=~"5.."}}[1m])) / clamp_min(sum(rate(http_request_duration_seconds_count[1m])), 1e-9)')],
-        w=4, h=5, x=4, unit="percentunit", options=stat)
-    panel("stat", "p95 latency (gateway)", [prom(
+    cdn_note = "All requests, including product pages CloudFront answers from its cache. From CloudWatch: per minute, about 2 minutes behind."
+    # A graph, not a stat: hover anywhere on it to read requests/s at that moment.
+    panel("timeseries", "Requests/s (hover for any moment)", [
+        prom("cdn_requests_per_second", "all (CDN)"),
+        prom('sum(rate(http_request_duration_seconds_count{service="gateway",route!~"/metrics|/healthz"}[1m]))',
+             "reached the server")],
+        w=6, h=5, x=0, unit="reqps",
+        options={"legend": {"displayMode": "list", "placement": "bottom", "calcs": ["lastNotNull", "max"]},
+                 "tooltip": {"mode": "multi", "sort": "desc"}},
+        description=cdn_note + " The server line is every request that reached the gateway.")
+    panel("stat", "Errors: CDN 5xx", [prom('cdn_error_ratio{class="5xx"}')],
+          w=3, h=5, x=6, unit="percentunit", options=stat, description=cdn_note)
+    panel("stat", "Errors: server 5xx", [prom(
+        'sum(rate(http_request_duration_seconds_count{status=~"5.."}[1m])) / clamp_min(sum(rate(http_request_duration_seconds_count[1m])), 1e-9)')],
+        w=3, h=5, x=9, unit="percentunit", options=stat)
+    panel("stat", "p95 latency (server)", [prom(
         'histogram_quantile(0.95, sum by (le) (rate(http_request_duration_seconds_bucket{service="gateway",route!~"/metrics|/healthz"}[1m])))')],
-        w=4, h=5, x=8, unit="s", options=stat)
-    panel("stat", "Shed (429)/s", [prom("sum(rate(gateway_shed_total[1m]))")], w=4, h=5, x=12, unit="reqps", options=stat)
+        w=3, h=5, x=12, unit="s", options=stat)
+    panel("stat", "Shed (429)/s", [prom("sum(rate(gateway_shed_total[1m]))")], w=3, h=5, x=15, unit="reqps", options=stat)
     panel("stat", "Orders confirmed (1h)", [prom('sum(increase(checkout_orders_total{status="CONFIRMED"}[1h]))')],
-          w=4, h=5, x=16, options=stat)
+          w=3, h=5, x=18, options=stat)
     panel("stat", "Services up", [prom('sum(up{job="blinkut"})'), prom('count(up{job="blinkut"})')],
-          w=4, h=5, x=20, options={**stat, "textMode": "value_and_name"})
+          w=3, h=5, x=21, options={**stat, "textMode": "value_and_name"})
+
+    row("Traffic: everything vs what reached the server")
+    panel("timeseries", "Requests/s", [
+        prom("cdn_requests_per_second", "all (CDN)"),
+        prom('sum(rate(http_request_duration_seconds_count{service="gateway",route!~"/metrics|/healthz"}[1m]))', "reached the server")],
+        w=12, unit="reqps", description=cdn_note)
+    panel("timeseries", "CDN error rate", [prom("cdn_error_ratio", "{{class}}")], w=6, x=12, unit="percentunit",
+          description=cdn_note)
+    panel("timeseries", "CDN bandwidth", [prom("cdn_bytes_per_second", "to clients")], w=6, x=18, unit="Bps",
+          description=cdn_note)
 
     row("RED by service")
     panel("timeseries", "Rate", [prom(f'sum by (service) (rate(http_request_duration_seconds_count{{route!~"/metrics|/healthz"}}[1m]))', "{{service}}")],
@@ -82,7 +101,8 @@ def build() -> dict:
           x=8, unit="reqps")
     panel("timeseries", "Cancellations by reason", [prom(
         'sum by (reason) (rate(checkout_orders_total{status="CANCELLED"}[5m]))', "{{reason}}")], x=16, unit="reqps")
-    panel("timeseries", "Load shed by reason", [prom("sum by (reason) (rate(gateway_shed_total[1m]))", "{{reason}}")],
+    panel("timeseries", "Load shed by reason", [prom("sum by (reason) (rate(gateway_shed_total[1m]))", "{{reason}}"),
+                                               prom("sum(rate(gateway_sold_out_answers_total[1m]))", "sold out (answered by gateway)")],
           unit="reqps")
     panel("timeseries", "Catalog page cache hit ratio", [prom(
         'sum by (layer) (rate(catalog_page_cache_total{result=~"HIT|STALE"}[1m])) / sum by (layer) (rate(catalog_page_cache_total[1m]))',
@@ -114,7 +134,9 @@ def build() -> dict:
 
     return {
         "uid": "blinkut", "title": "Blinkut flash sale", "tags": ["blinkut"], "timezone": "browser",
-        "schemaVersion": 39, "version": 1, "refresh": "10s", "time": {"from": "now-30m", "to": "now"},
+        "schemaVersion": 39, "version": 1,
+        "graphTooltip": 2,  # shared tooltip: hovering one graph shows that moment on all of them
+        "refresh": "10s", "time": {"from": "now-30m", "to": "now"},
         "panels": _panels, "templating": {"list": []}, "annotations": {"list": []},
     }
 

@@ -15,6 +15,7 @@ from ..common.metrics import metrics
 from ..common.outbox import outbox
 from ..common.redisx import redis
 from ..common.singleton import Singleton
+from ..common.sold_out import sold_out_flag
 from .repository import inventory_repository as repo
 from .schemas import ReserveRequest, ReserveResponse, Reservation, StockLevel
 
@@ -35,36 +36,10 @@ class InventoryService(metaclass=Singleton):
              "total": stock.total, "stock_version": stock.version, **extra},
         ))
 
-    # ---- sold-out flag ------------------------------------------------------
-    # Fast path for an item that just sold out. A stale flag can cause a false
-    # "sold out" for at most a second; it can never cause an oversell.
-
-    @staticmethod
-    def _sold_out_key(store_id: str, product_id: str) -> str:
-        return f"soldout:{store_id}:{product_id}"
-
-    async def _known_sold_out(self, store_id: str, product_id: str) -> bool:
-        try:
-            return bool(await redis.client.exists(self._sold_out_key(store_id, product_id)))
-        except Exception:
-            return False  # Redis down: ask Postgres
-
-    async def _flag_sold_out(self, store_id: str, product_id: str) -> None:
-        try:
-            await redis.client.set(self._sold_out_key(store_id, product_id), "1", px=1_000)
-        except Exception:
-            pass
-
-    async def _clear_sold_out(self, store_id: str, product_id: str) -> None:
-        try:
-            await redis.client.delete(self._sold_out_key(store_id, product_id))
-        except Exception:
-            pass
-
     # ---- operations ---------------------------------------------------------
 
     async def reserve(self, req: ReserveRequest, ttl_seconds: float | None = None) -> ReserveResponse:
-        if await self._known_sold_out(req.store_id, req.product_id):
+        if await sold_out_flag.is_set(req.store_id, req.product_id):
             metrics.reservations.labels("sold_out_cached").inc()
             raise HttpError(409, "SOLD_OUT")
         ttl = settings.reservation_ttl_seconds if ttl_seconds is None else ttl_seconds
@@ -74,7 +49,7 @@ class InventoryService(metaclass=Singleton):
                 if not await repo.item_exists(conn, req.store_id, req.product_id):
                     raise HttpError(404, "PRODUCT_NOT_FOUND")
                 metrics.reservations.labels("sold_out").inc()
-                await self._flag_sold_out(req.store_id, req.product_id)
+                await sold_out_flag.set(req.store_id, req.product_id)
                 raise HttpError(409, "SOLD_OUT")
             reservation = await repo.create_reservation(conn, f"res_{uuid.uuid4().hex}", req.store_id,
                                                         req.product_id, req.user_id, req.qty, ttl)
@@ -138,7 +113,7 @@ class InventoryService(metaclass=Singleton):
                     raise HttpError(409, "RESERVATION_CONFIRMED")
                 return current
             await self._restock(conn, r.store_id, r.product_id, r.qty, [r.id], reason)
-        await self._clear_sold_out(r.store_id, r.product_id)
+        await sold_out_flag.clear(r.store_id, r.product_id)
         return r
 
     async def sweep_expired(self, limit: int = 500) -> int:
@@ -154,7 +129,7 @@ class InventoryService(metaclass=Singleton):
                 await self._restock(conn, store_id, product_id, sum(r.qty for r in items),
                                     [r.id for r in items], "expired")
         for store_id, product_id in groups:
-            await self._clear_sold_out(store_id, product_id)
+            await sold_out_flag.clear(store_id, product_id)
         return len(expired)
 
     async def run_sweeper(self) -> None:
@@ -175,7 +150,7 @@ class InventoryService(metaclass=Singleton):
             await repo.void_open(conn, store_id, product_id)
             level = await repo.set_stock(conn, store_id, product_id, stock)
             await self._publish_stock(conn, "inventory.stock_set", level)
-        await self._clear_sold_out(store_id, product_id)
+        await sold_out_flag.clear(store_id, product_id)
         return level
 
     async def available(self, store_id: str, product_id: str) -> int | None:

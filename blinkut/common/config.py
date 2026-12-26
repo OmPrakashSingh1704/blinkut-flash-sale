@@ -87,6 +87,7 @@ class Settings(metaclass=Singleton):
         self.loki_url = _str("LOKI_URL", "http://localhost:3100")
         self.ops_token = _str("OPS_TOKEN", "")  # required for the HTTP transport
         self.ops_timezone = _str("OPS_TIMEZONE", "Asia/Kolkata")  # how "20:03" in a question is read
+        self.cdn_distribution_id = _str("CDN_DISTRIBUTION_ID", "")  # CloudFront metrics on the dashboard
 
         # Payment mock
         self.pay_fail_rate = _float("PAY_FAIL_RATE", 0.1)

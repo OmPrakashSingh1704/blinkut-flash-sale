@@ -25,6 +25,8 @@ class Metrics(metaclass=Singleton):
         self.page_cache = Counter("catalog_page_cache_total", "Catalog page reads by layer and result",
                                   ["layer", "result"])
         self.shed = Counter("gateway_shed_total", "Requests rejected with 429 by reason", ["reason"])
+        self.sold_out_answers = Counter("gateway_sold_out_answers_total",
+                                        "Reserves answered 409 by the gateway from the sold-out flag")
         self.outbox_published = Counter("outbox_published_total", "Events relayed to the broker", ["schema"])
         self.consumed = Counter("events_consumed_total", "Events handled by consumers", ["stream", "group", "result"])
 

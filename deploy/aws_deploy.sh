@@ -15,10 +15,11 @@ done
 "${SSH[@]}" test -f .bootstrap-done || { echo "bootstrap never finished; check /var/log/cloud-init-output.log" >&2; exit 1; }
 
 echo "== deploying to https://$HOST"
-"${SSH[@]}" bash -s -- "$HOST" "${PUBLIC_URL:-}" <<'REMOTE'
+"${SSH[@]}" bash -s -- "$HOST" "${PUBLIC_URL:-}" "${CDN_DISTRIBUTION_ID:-}" <<'REMOTE'
 set -euo pipefail
 HOST="$1"
 PUBLIC_URL="$2"
+CDN_DISTRIBUTION_ID="$3"
 cd ~/app
 git fetch -q origin main && git reset -q --hard origin/main
 if [ ! -f .env ]; then
@@ -34,6 +35,7 @@ grep -q '^OPS_TOKEN=[0-9a-f]\{48\}$' .env || { sed -i '/^OPS_TOKEN=/d' .env; ech
 grep -q '^GRAFANA_ADMIN_PASSWORD=[0-9a-f]\{24\}$' .env || { sed -i '/^GRAFANA_ADMIN_PASSWORD=/d' .env; echo "GRAFANA_ADMIN_PASSWORD=$(openssl rand -hex 12)" >> .env; }
 PUBLIC="${PUBLIC_URL:-https://$HOST}"
 sed -i '/^GRAFANA_ROOT_URL=/d' .env; echo "GRAFANA_ROOT_URL=${PUBLIC%/}/grafana/" >> .env
+if [ -n "$CDN_DISTRIBUTION_ID" ]; then sed -i '/^CDN_DISTRIBUTION_ID=/d' .env; echo "CDN_DISTRIBUTION_ID=$CDN_DISTRIBUTION_ID" >> .env; fi
 sudo docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build --remove-orphans
 # The Caddyfile is a single-file mount; git replaces the file, so restart Caddy to read the new one.
 sudo docker compose -f docker-compose.yml -f docker-compose.prod.yml restart caddy

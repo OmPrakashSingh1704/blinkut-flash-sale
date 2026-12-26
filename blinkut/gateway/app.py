@@ -20,6 +20,7 @@ from ..common.config import settings  # noqa: E402
 from ..common.http import HttpError, create_app  # noqa: E402
 from ..common.metrics import metrics  # noqa: E402
 from ..common.page_cache import page_cache_reader  # noqa: E402
+from ..common.sold_out import sold_out_flag  # noqa: E402
 from .schemas import (CheckoutRequest, ErrorResponse, EvalSetupRequest, EvalSetupResponse, Order,  # noqa: E402
                       PaymentWebhookPayload, ProductPage, ReserveRequest, ReserveResponse, WebhookAck)
 from .service import authenticator, eval_setup_service, rate_limiter, upstream  # noqa: E402
@@ -95,6 +96,11 @@ async def list_products(store_id: str, limit: int = Query(default=50, ge=1, le=s
                     409: err("Not enough stock left (SOLD_OUT)"),
                     429: err("Rate limited, waiting room full (TOO_MANY_REQUESTS) or overloaded", retry=True)})
 async def reserve(body: ReserveRequest, uid: str = Depends(current_user)):
+    # Just sold out: answer here. After a sell-out most reserves are repeats, and each
+    # would otherwise cost a call to inventory while checkouts are waiting on it.
+    if await sold_out_flag.is_set(body.store_id, body.product_id):
+        metrics.sold_out_answers.inc()
+        raise HttpError(409, "SOLD_OUT")
     await rate_limiter.per_user(uid)
     await rate_limiter.waiting_room(body.store_id, body.product_id)
     return await upstream.forward(settings.inventory_url, "/internal/reserve",

@@ -13,3 +13,9 @@ scrape_configs:
       - {targets: ["checkout:3003"], labels: {service: checkout}}
       - {targets: ["payment-mock:3004"], labels: {service: payment-mock}}
       - {targets: ["notifier:3006"], labels: {service: notifier}}
+  # Traffic the CDN answered (all of it, including pages that never reach the server),
+  # read from CloudWatch by the ops service once a minute. Empty without AWS access.
+  - job_name: cdn
+    scrape_interval: 30s
+    static_configs:
+      - {targets: ["ops:3008"]}
