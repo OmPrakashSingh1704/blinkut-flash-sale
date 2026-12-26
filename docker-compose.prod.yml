@@ -8,10 +8,14 @@ services:
     ports: ["80:80", "443:443"]
     environment:
       SITE_ADDRESS: ${SITE_ADDRESS:?set SITE_ADDRESS in .env}
+      GATEWAY_MAX_INFLIGHT: ${GATEWAY_MAX_INFLIGHT:-256}
+      # Go collects garbage harder as it nears this, instead of growing into swap.
+      GOMEMLIMIT: 200MiB
     volumes:
       - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
       - caddydata:/data
     depends_on: [gateway]
+    deploy: { resources: { limits: { memory: 320m } } }
 
   gateway:
     ports: !reset []
