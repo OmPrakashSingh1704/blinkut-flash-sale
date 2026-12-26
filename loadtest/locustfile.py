@@ -105,10 +105,15 @@ class Buyer(FastHttpUser):
             return
 
         self.done = True
-        with self.client.post("/api/checkout", name="POST checkout", catch_response=True,
-                              json={"reservation_id": reservation_id},
-                              headers={**self.headers, "Idempotency-Key": str(uuid.uuid4())}) as c:
-            _shed_or_check(c, 200, 201)
+        key = str(uuid.uuid4())  # one key per purchase, reused on retries, so a retry can't double-order
+        for _ in range(5):
+            with self.client.post("/api/checkout", name="POST checkout", catch_response=True,
+                                  json={"reservation_id": reservation_id},
+                                  headers={**self.headers, "Idempotency-Key": key}) as c:
+                backoff = _shed_or_check(c, 200, 201)
+            if not backoff:
+                return
+            gevent.sleep(backoff)
 
 
 def _real(stats) -> StatsEntry:

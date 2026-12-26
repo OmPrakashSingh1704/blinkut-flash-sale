@@ -168,7 +168,8 @@ def queued_ms(request: Request) -> float | None:
 
 def create_app(title: str, *, internal_auth: bool = True, use_db: bool = True,
                background: list[Task] | None = None, public_paths: frozenset[str] = frozenset(),
-               description: str | None = None, shed_on_queue_time: bool = False) -> FastAPI:
+               description: str | None = None, shed_on_queue_time: bool = False,
+               never_shed: frozenset[str] = frozenset()) -> FastAPI:
     """A FastAPI app with correlation IDs, request logs, RED metrics, health checks,
     internal-service auth and lifecycle for the shared clients.
 
@@ -205,7 +206,8 @@ def create_app(title: str, *, internal_auth: bool = True, use_db: bool = True,
         status = 500
         try:
             waited = queued_ms(request) if shed_on_queue_time and settings.shed_queue_ms else None
-            if waited is not None and waited > settings.shed_queue_ms and request.url.path not in OPEN_PATHS:
+            if waited is not None and waited > settings.shed_queue_ms \
+                    and request.url.path not in OPEN_PATHS and request.url.path not in never_shed:
                 # Already waited too long: the client may have given up. Answer now, cheaply,
                 # and spend the CPU on requests that can still be served in time.
                 metrics.shed.labels("queue_time").inc()

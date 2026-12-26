@@ -119,6 +119,12 @@ class QueueTimeShedding(unittest.TestCase):
                                  json={"store_id": "s", "product_id": "p", "qty": 1})
             self.assertEqual(r.status_code, 401, headers)  # reached auth, not shed
 
+    def test_checkout_and_webhook_are_never_shed(self):
+        stale = self.now_ms() - 60_000
+        for path in ("/api/v1/checkout", "/api/checkout", "/api/v1/payments/webhook", "/api/payments/webhook"):
+            r = self.client.post(path, headers={"x-request-start": f"t={stale}"}, json={})
+            self.assertNotEqual(r.status_code, 429, path)
+
     def test_health_is_never_shed(self):
         stale = self.now_ms() - 60_000
         self.assertEqual(self.client.get("/healthz", headers={"x-request-start": f"t={stale}"}).status_code, 200)

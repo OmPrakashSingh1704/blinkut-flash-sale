@@ -129,7 +129,12 @@ async def eval_setup(body: EvalSetupRequest):
     return await eval_setup_service.setup(body)
 
 
+# Priority under overload: checkout and payment webhooks are never shed. Only buyers
+# already holding stock can check out (at most the stock size), and dropping them
+# lets holds expire unsold. Catalog reads and new reserves are shed first.
+NEVER_SHED = frozenset(f"{prefix}/{path}" for prefix in ("/api/v1", "/api")
+                       for path in ("checkout", "payments/webhook"))
 app = create_app("Blinkut Flash Sale API", internal_auth=False, use_db=False, description=DESCRIPTION,
-                 shed_on_queue_time=True)
+                 shed_on_queue_time=True, never_shed=NEVER_SHED)
 app.include_router(v1, prefix="/api/v1", tags=["v1"])
 app.include_router(v1, prefix="/api", tags=["v1 (unversioned alias, kept for the contract)"])
