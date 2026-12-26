@@ -17,6 +17,7 @@ from blinkut.common.security import tokens
 from blinkut.common.sold_out import sold_out_flag
 
 REDIS = os.environ.get("REDIS_URL")
+DSN = os.environ.get("TEST_DATABASE_URL")
 
 
 def same_city_stores(prefix: str, n: int) -> list[str]:
@@ -163,6 +164,38 @@ class LiveInRedis(unittest.IsolatedAsyncioTestCase):
         await live_board.record([self.event("inventory.stock_set", s, 0) for s in self.stores])
         from blinkut.gateway.service import nearby_stores
         self.assertEqual(await nearby_stores.find(self.stores[0], self.product, 1), [])
+
+
+@unittest.skipUnless(REDIS and DSN, "set REDIS_URL and TEST_DATABASE_URL to run")
+class RecordedWhicheverWayEventsArrive(unittest.IsolatedAsyncioTestCase):
+    """Outside a rush, events reach the catalog one at a time (the consumer's single-event
+    path). The live board must see those too, not only batches."""
+
+    async def asyncSetUp(self):
+        from blinkut.common.db import db
+        from tools.migrate import migrate
+        await migrate(DSN)
+        await db.connect(DSN)
+        self.store, self.product = f"t{uuid.uuid4().hex[:6]}_store_1", "p1"
+
+    async def asyncTearDown(self):
+        from blinkut.common.db import db
+        await redis.client.delete(live.items(live.sale_of(self.store)))
+        await redis.client.zrem(live.SALES, live.sale_of(self.store))
+        await redis.client.zrem(live.GEO, self.store)
+        await db.close()
+        await redis.close()
+
+    async def test_single_event_is_recorded(self):
+        from blinkut.catalog.service import catalog_projector
+        from blinkut.common.events import make_event
+        event = make_event("inventory.stock_set", f"{self.store}:{self.product}",
+                           {"store_id": self.store, "product_id": self.product, "available": 7, "total": 9,
+                            "stock_version": 1})
+        self.assertTrue(await catalog_projector.handle(event))
+        self.assertEqual(await redis.client.hget(live.items(live.sale_of(self.store)), f"{self.store}|{self.product}"),
+                         "7,9")
+        self.assertIsNotNone((await redis.client.geopos(live.GEO, self.store))[0])  # on the map
 
 
 if __name__ == "__main__":

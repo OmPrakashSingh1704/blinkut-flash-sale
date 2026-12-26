@@ -173,10 +173,6 @@ class CatalogProjector(StreamConsumer):
     async def apply(self, conn: asyncpg.Connection, event: dict) -> bool:
         return await catalog_service.apply_event(conn, event)
 
-    async def after_commit(self, event: dict, changed: bool) -> None:
-        if changed:
-            await catalog_service.cache.invalidate(event["data"]["store_id"])
-
     async def after_batch(self, changed: list[dict]) -> None:
         # A batch holds many events for the same busy stores: retire each store's pages once.
         # (invalidate never raises: the page TTL bounds staleness if one is lost.)

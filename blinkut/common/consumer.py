@@ -23,6 +23,9 @@ class StreamConsumer(metaclass=Singleton):
       Returns True if anything changed.
     - `after_commit(event, changed)`: side effects outside the database (cache
       invalidation, notifications). Runs only after the transaction commits.
+    - or `after_batch(events)`: the same, once per committed batch, for side effects
+      that are cheaper done once (the catalog's). Events that arrive one at a time
+      come through it too, as a batch of one; by default it calls after_commit.
 
     Keeping the two apart is what lets tools.replay_stream dry-run a handler inside
     a rolled-back transaction without touching the outside world.
@@ -71,8 +74,10 @@ class StreamConsumer(metaclass=Singleton):
             if dedupe and not await self.first_time(conn, event["event_id"]):
                 return None
             changed = await self.apply(conn, event)
-        if side_effects:
-            await self.after_commit(event, changed)
+        if side_effects and changed:
+            # The same hook as a batch (of one), so a consumer that overrides after_batch
+            # gets every event, whichever way it arrived.
+            await self.after_batch([event])
         return changed
 
     async def first_time(self, conn: asyncpg.Connection, event_id: str) -> bool:
