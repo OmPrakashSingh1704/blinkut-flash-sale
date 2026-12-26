@@ -18,6 +18,7 @@ from ..common.events import CHECKOUT_STREAM, make_event
 from ..common.log import log
 from ..common.metrics import metrics
 from ..common.outbox import outbox
+from ..common.redisx import redis
 from ..common.singleton import Singleton
 from .clients import inventory_client, payment_client
 from .repository import order_repository as orders
@@ -39,8 +40,29 @@ class CheckoutSaga(metaclass=Singleton):
         metrics.orders.labels(order.status, order.failure_reason or "").inc()
 
     async def request_charge(self, order: Order, mock_outcome: str | None = None) -> None:
-        result = await payment_client.charge(order.id, order.amount_paise, mock_outcome)
-        await orders.set_payment_id(db.pool, order.id, result.payment_id)
+        """Asks the provider to charge. The provider dedupes on the order id, so a repeat is
+        harmless. The order is not written here: the webhook records the payment id. A Redis
+        marker tells the sweeper the request went out (no database commit per checkout);
+        if the marker is lost, the sweeper just sends the request again."""
+        await payment_client.charge(order.id, order.amount_paise, mock_outcome)
+        try:
+            await redis.client.set(self._sent_key(order.id), 1,
+                                   ex=int(settings.payment_timeout_seconds + settings.hold_margin_seconds))
+        except Exception:
+            pass
+
+    @staticmethod
+    def _sent_key(order_id: str) -> str:
+        return f"charge-sent:{order_id}"
+
+    async def _charges_not_sent(self, pending: list[Order]) -> list[Order]:
+        if not pending:
+            return []
+        try:
+            sent = await redis.client.mget([self._sent_key(o.id) for o in pending])
+        except Exception:
+            return pending  # can't tell: send again, the provider dedupes
+        return [o for o, mark in zip(pending, sent) if not mark]
 
     def charge_in_background(self, order: Order, mock_outcome: str | None = None) -> None:
         """Checkout answers without waiting for the provider. If this fails, the sweeper
@@ -119,7 +141,7 @@ class CheckoutSaga(metaclass=Singleton):
 
     async def sweep_once(self) -> None:
         pool = db.pool
-        for order in await orders.awaiting_charge(pool):
+        for order in await self._charges_not_sent(await orders.awaiting_charge(pool)):
             await self._retry("charge", order.id, self.request_charge(order))
         for order_id in await orders.past_deadline(pool):
             await self._retry("timeout", order_id, self.fail(order_id, "PAYMENT_TIMEOUT"))

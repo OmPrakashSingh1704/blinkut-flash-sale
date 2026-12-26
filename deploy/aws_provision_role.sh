@@ -1,18 +1,22 @@
 #!/usr/bin/env bash
-# Creates (or finds) the second server: the payment provider stand-in and the metrics and
-# log stores (docker-compose.split-obs.yml). Safe to re-run. Prints its instance id.
-#   bash deploy/aws_provision_obs.sh
-# Needs the app server from aws_provision.sh. Both servers join "blinkut-internal", which
-# lets them reach each other and nothing else. The second server takes no traffic from the
-# internet: SSH only through the EC2 Instance Connect endpoint, like the app server.
+# Creates (or finds) a private server for the three-server layout. Safe to re-run.
+# Prints its instance id.
+#   bash deploy/aws_provision_role.sh db    # machine 1: Postgres (docker-compose.role-db.yml)
+#   bash deploy/aws_provision_role.sh app   # machine 2: the services (docker-compose.role-app.yml)
+# Machine 3 is the server from aws_provision.sh (public address; docker-compose.role-edge.yml).
+# All three join "blinkut-internal", which lets them reach each other and nothing else.
+# The private servers take no traffic from the internet: SSH only through the EC2 Instance
+# Connect endpoint.
 set -euo pipefail
 export MSYS_NO_PATHCONV=1
 cd "$(dirname "$0")/.."
 
 AWS="${AWS:-aws}"
 export AWS_DEFAULT_REGION="${AWS_REGION:-ap-southeast-2}"
+ROLE="${1:?usage: aws_provision_role.sh db|app}"
+case "$ROLE" in db|app) ;; *) echo "role must be db or app" >&2; exit 1 ;; esac
 TYPE="${INSTANCE_TYPE:-t3.small}"
-TAG='Key=Project,Value=blinkut-obs'
+TAG="Key=Project,Value=blinkut-$ROLE"
 say() { echo "== $*" >&2; }
 
 APP=$($AWS ec2 describe-instances --filters Name=tag:Project,Values=blinkut Name=instance-state-name,Values=running \
@@ -32,39 +36,37 @@ group() {  # name description -> id, created if missing
   fi
   echo "$id"
 }
-INTERNAL=$(group blinkut-internal "blinkut app and obs servers reach each other")
+INTERNAL=$(group blinkut-internal "blinkut servers reach each other")
 $AWS ec2 authorize-security-group-ingress --group-id "$INTERNAL" --protocol tcp --port 0-65535 \
   --source-group "$INTERNAL" >/dev/null 2>&1 || true
-OBS_SG=$(group blinkut-obs-sg "blinkut obs server: ssh through the instance connect endpoint only")
+PRIVATE_SG=$(group blinkut-private-sg "blinkut private servers: ssh through the instance connect endpoint only")
 EICE_SG=$($AWS ec2 describe-security-groups --filters Name=group-name,Values=blinkut-eice-sg Name=vpc-id,Values="$VPC" \
            --query 'SecurityGroups[0].GroupId' --output text)
-$AWS ec2 authorize-security-group-ingress --group-id "$OBS_SG" --protocol tcp --port 22 \
+$AWS ec2 authorize-security-group-ingress --group-id "$PRIVATE_SG" --protocol tcp --port 22 \
   --source-group "$EICE_SG" >/dev/null 2>&1 || true
 
-# The app server joins the internal group too, keeping the groups it has.
+# The public server joins the internal group too, keeping the groups it has.
 APP_SGS=$($AWS ec2 describe-instances --instance-ids "$APP" --query 'Reservations[0].Instances[0].SecurityGroups[].GroupId' --output text)
 if ! grep -qw "$INTERNAL" <<<"$APP_SGS"; then
   $AWS ec2 modify-instance-attribute --instance-id "$APP" --groups $APP_SGS "$INTERNAL"
-  say "app server $APP joined blinkut-internal"
+  say "public server $APP joined blinkut-internal"
 fi
 
-OBS=$($AWS ec2 describe-instances --filters Name=tag:Project,Values=blinkut-obs \
+SERVER=$($AWS ec2 describe-instances --filters Name=tag:Project,Values=blinkut-$ROLE \
        Name=instance-state-name,Values=pending,running,stopping,stopped \
        --query 'Reservations[0].Instances[0].InstanceId' --output text)
-if [ "$OBS" = "None" ]; then
+if [ "$SERVER" = "None" ]; then
   AMI=$($AWS ec2 describe-instances --instance-ids "$APP" --query 'Reservations[0].Instances[0].ImageId' --output text)
-  # The same instance role as the app server: Grafana reads CloudFront's numbers from CloudWatch.
-  OBS=$($AWS ec2 run-instances --image-id "$AMI" --instance-type "$TYPE" --key-name blinkut-key \
-      --subnet-id "$SUBNET" --security-group-ids "$OBS_SG" "$INTERNAL" --user-data file://deploy/bootstrap.sh \
-      --iam-instance-profile Name=blinkut-server \
+  SERVER=$($AWS ec2 run-instances --image-id "$AMI" --instance-type "$TYPE" --key-name blinkut-key \
+      --subnet-id "$SUBNET" --security-group-ids "$PRIVATE_SG" "$INTERNAL" --user-data file://deploy/bootstrap.sh \
       --block-device-mappings 'DeviceName=/dev/sda1,Ebs={VolumeSize=20,VolumeType=gp3,DeleteOnTermination=true}' \
-      --metadata-options HttpTokens=required,HttpPutResponseHopLimit=2 \
-      --tag-specifications "ResourceType=instance,Tags=[{$TAG},{Key=Name,Value=blinkut-obs}]" \
+      --metadata-options HttpTokens=required \
+      --tag-specifications "ResourceType=instance,Tags=[{$TAG},{Key=Name,Value=blinkut-$ROLE}]" \
                            "ResourceType=volume,Tags=[{$TAG}]" \
       --query 'Instances[0].InstanceId' --output text)
-  say "launched $OBS ($TYPE) in $SUBNET"
+  say "launched $SERVER ($TYPE) in $SUBNET"
 fi
-$AWS ec2 start-instances --instance-ids "$OBS" >/dev/null 2>&1 || true
-$AWS ec2 wait instance-running --instance-ids "$OBS"
-say "obs server $OBS at $($AWS ec2 describe-instances --instance-ids "$OBS" --query 'Reservations[0].Instances[0].PrivateIpAddress' --output text)"
-echo "$OBS"
+$AWS ec2 start-instances --instance-ids "$SERVER" >/dev/null 2>&1 || true
+$AWS ec2 wait instance-running --instance-ids "$SERVER"
+say "$ROLE server $SERVER at $($AWS ec2 describe-instances --instance-ids "$SERVER" --query 'Reservations[0].Instances[0].PrivateIpAddress' --output text)"
+echo "$SERVER"

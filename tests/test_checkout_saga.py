@@ -114,6 +114,38 @@ class SweeperQueries(unittest.IsolatedAsyncioTestCase):
                 self.assertIn("orders_saga", plan, f"{status}: {plan}")
 
 
+class ChargeMarkers(unittest.IsolatedAsyncioTestCase):
+    """The charge request leaves a Redis marker instead of a database write; the sweeper
+    sends the request again only for orders without one."""
+
+    def setUp(self):
+        self.redis = mock.AsyncMock()
+        p = mock.patch.object(type(consumer_module.redis), "client", new_callable=mock.PropertyMock,
+                              return_value=self.redis)
+        p.start()
+        self.addCleanup(p.stop)
+
+    async def test_sent_request_leaves_a_marker_and_no_database_write(self):
+        order = mock.Mock(id="ord_1", amount_paise=9900)
+        with mock.patch("blinkut.checkout.saga.payment_client") as provider, \
+             mock.patch("blinkut.checkout.saga.orders") as repo:
+            provider.charge = mock.AsyncMock()
+            await saga.request_charge(order)
+        self.redis.set.assert_awaited_once()
+        self.assertEqual(self.redis.set.await_args.args[0], "charge-sent:ord_1")
+        self.assertEqual(repo.mock_calls, [])
+
+    async def test_sweeper_resends_only_unmarked_orders(self):
+        orders_ = [mock.Mock(id="ord_sent"), mock.Mock(id="ord_lost")]
+        self.redis.mget.return_value = [b"1", None]
+        self.assertEqual([o.id for o in await saga._charges_not_sent(orders_)], ["ord_lost"])
+
+    async def test_without_redis_every_unpaid_order_is_sent_again(self):
+        orders_ = [mock.Mock(id="ord_a"), mock.Mock(id="ord_b")]
+        self.redis.mget.side_effect = ConnectionError("redis down")
+        self.assertEqual(len(await saga._charges_not_sent(orders_)), 2)  # the provider dedupes
+
+
 class Recorder(StreamConsumer):
     """Writes each event id to a table; an event whose payload says so raises."""
     stream, group, schema = "test-batch", "test-batch", "checkout"

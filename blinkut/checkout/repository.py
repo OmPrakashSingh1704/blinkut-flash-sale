@@ -65,20 +65,18 @@ class OrderRepository(metaclass=Singleton):
             order_id, payment_id,
         ))
 
-    async def set_payment_id(self, conn, order_id: str, payment_id: str) -> None:
-        await conn.execute("UPDATE checkout.orders SET payment_id = $2 WHERE id = $1 AND payment_id IS NULL",
-                           order_id, payment_id)
-
     async def mark_refunded(self, conn, order_id: str) -> None:
         await conn.execute("UPDATE checkout.orders SET refund_status = 'DONE', updated_at = now() WHERE id = $1",
                            order_id)
 
     # ---- saga sweeper queries -----------------------------------------------
 
-    async def awaiting_charge(self, conn, limit: int = 100) -> list[Order]:
+    async def awaiting_charge(self, conn, limit: int = 500) -> list[Order]:
+        """Unpaid orders whose charge request may not have gone out (the saga checks)."""
         rows = await conn.fetch(
-            """SELECT * FROM checkout.orders WHERE status = 'PENDING_PAYMENT' AND payment_id IS NULL
-                AND pay_deadline > now() AND created_at < now() - interval '3 seconds' LIMIT $1""", limit)
+            """SELECT * FROM checkout.orders WHERE status = 'PENDING_PAYMENT'
+                AND pay_deadline > now() AND created_at < now() - interval '3 seconds'
+                ORDER BY created_at LIMIT $1""", limit)
         return [Order(**r) for r in rows]
 
     async def past_deadline(self, conn, limit: int = 100) -> list[str]:

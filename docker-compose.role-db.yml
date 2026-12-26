@@ -1,0 +1,11 @@
+# Three-server production, machine 1: Postgres alone, with the whole machine's memory.
+#   docker compose -f docker-compose.yml -f docker-compose.prod.yml -f docker-compose.role-db.yml up -d postgres
+# Published on the private address only; the "blinkut-internal" security group lets only
+# the three servers reach it. Addresses come from .env (DB_, APP_, EDGE_PRIVATE_IP).
+
+services:
+  postgres:
+    command: ["postgres", "-c", "max_connections=150", "-c", "shared_buffers=512MB",
+              "-c", "effective_cache_size=1GB", "-c", "work_mem=4MB"]
+    ports: ["${DB_PRIVATE_IP}:5432:5432"]
+    deploy: { resources: { limits: { memory: 1400m } } }

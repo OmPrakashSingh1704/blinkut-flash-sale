@@ -1,0 +1,28 @@
+# Three-server production, machine 3: the public address. Caddy (TLS, load protection),
+# Redis, Prometheus, Loki, Grafana, the ops copilot, and Vector for this machine's logs.
+#   docker compose -f docker-compose.yml -f docker-compose.prod.yml -f docker-compose.role-edge.yml \
+#     up -d caddy redis prometheus loki grafana ops vector
+# "gateway" and the other services point at machine 2, "postgres" at machine 1.
+
+x-app: &app
+  - "gateway:${APP_PRIVATE_IP}"
+  - "catalog:${APP_PRIVATE_IP}"
+  - "inventory:${APP_PRIVATE_IP}"
+  - "checkout:${APP_PRIVATE_IP}"
+  - "payment-mock:${APP_PRIVATE_IP}"
+  - "notifier:${APP_PRIVATE_IP}"
+
+services:
+  caddy:
+    depends_on: !reset []
+    extra_hosts: *app
+
+  redis:  # used by every service on machine 2
+    ports: ["${EDGE_PRIVATE_IP}:6379:6379"]
+
+  prometheus:
+    extra_hosts: *app
+
+  ops:
+    depends_on: !override {redis: {condition: service_healthy}}
+    extra_hosts: ["postgres:${DB_PRIVATE_IP}"]

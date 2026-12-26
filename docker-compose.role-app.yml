@@ -1,0 +1,47 @@
+# Three-server production, machine 2: the shop's services, several processes each.
+#   docker compose -f docker-compose.yml -f docker-compose.prod.yml -f docker-compose.role-app.yml \
+#     up -d gateway catalog inventory checkout payment-mock notifier vector
+# Containers keep their usual names for what runs elsewhere: extra_hosts points
+# "postgres" at machine 1 and "redis" and "loki" at machine 3. Ports are published on the
+# private address only, for Caddy (gateway) and Prometheus (every service's /metrics).
+#
+# Postgres allows 150 connections. Pools, per process: catalog 15, inventory 2 x 25,
+# checkout 2 x 20, notifier 5, and the copilot on machine 3 5 = 115.
+
+x-remote: &remote ["postgres:${DB_PRIVATE_IP}", "redis:${EDGE_PRIVATE_IP}"]
+
+services:
+  migrate:
+    depends_on: !reset []
+    extra_hosts: *remote
+    restart: on-failure  # Postgres is on another machine; retry until it answers
+
+  gateway:
+    extra_hosts: *remote
+    depends_on: !override {migrate: {condition: service_completed_successfully}}
+    ports: !override ["${APP_PRIVATE_IP}:3000:3000"]
+  catalog:
+    extra_hosts: *remote
+    depends_on: !override {migrate: {condition: service_completed_successfully}}
+    ports: ["${APP_PRIVATE_IP}:3001:3001"]
+  inventory:
+    extra_hosts: *remote
+    depends_on: !override {migrate: {condition: service_completed_successfully}}
+    ports: ["${APP_PRIVATE_IP}:3002:3002"]
+  checkout:
+    extra_hosts: *remote
+    depends_on: !override {migrate: {condition: service_completed_successfully}}
+    ports: ["${APP_PRIVATE_IP}:3003:3003"]
+  payment-mock:
+    extra_hosts: *remote
+    depends_on: !override {migrate: {condition: service_completed_successfully}}
+    ports: ["${APP_PRIVATE_IP}:3004:3004"]
+    deploy: { resources: { limits: { memory: 192m } } }
+  notifier:
+    extra_hosts: *remote
+    depends_on: !override {migrate: {condition: service_completed_successfully}}
+    ports: ["${APP_PRIVATE_IP}:3006:3006"]
+
+  vector:  # ships this machine's logs to Loki on machine 3
+    depends_on: !reset []
+    extra_hosts: ["loki:${EDGE_PRIVATE_IP}"]
