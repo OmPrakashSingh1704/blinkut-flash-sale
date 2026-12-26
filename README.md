@@ -100,6 +100,7 @@ The concurrency tests hammer one item with 600 simultaneous buyers and check tha
 | Run | Requests/s | p95 | Error rate | Units sold | Oversell |
 |---|---|---|---|---|---|
 | Flash sale at scale: 3,600 buyers, 500 units, 3 min | **11,540** | 230 ms | 0.000% | 485 / 500 | 0 |
+| Ceiling: 10,500 buyers, 500 units, 3 min | **17,985** | 220 ms | 1.6% | 296 / 500 | 0 |
 | Flash spike: 2,000 buyers, 500 units | 2,139 | 1.2 s | 0.01% | 478 / 500 | 0 |
 | Sustained: 300 buyers | 1,130 | 220 ms | 0.00% | — | 0 |
 
