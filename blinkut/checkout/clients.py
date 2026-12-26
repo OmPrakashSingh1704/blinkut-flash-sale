@@ -1,23 +1,22 @@
 """Checkout's calls to other services, one client object per service."""
 
-import httpx
 
 from ..common.config import settings
-from ..common.http import service_client
+from ..common.http import UpstreamResponse, service_client
 from ..common.singleton import Singleton
 from .schemas import ChargeResult
 
 
 class InventoryClient(metaclass=Singleton):
-    async def hold_for_checkout(self, reservation_id: str, user_id: str, hold_seconds: float) -> httpx.Response:
+    async def hold_for_checkout(self, reservation_id: str, user_id: str, hold_seconds: float) -> UpstreamResponse:
         return await service_client.call(settings.inventory_url, f"/internal/reservations/{reservation_id}/checkout",
                                           json={"user_id": user_id, "hold_seconds": hold_seconds})
 
-    async def confirm(self, reservation_id: str) -> httpx.Response:
+    async def confirm(self, reservation_id: str) -> UpstreamResponse:
         return await service_client.call(settings.inventory_url, f"/internal/reservations/{reservation_id}/confirm",
                                           json={})
 
-    async def release(self, reservation_id: str, reason: str) -> httpx.Response:
+    async def release(self, reservation_id: str, reason: str) -> UpstreamResponse:
         return await service_client.call(settings.inventory_url, f"/internal/reservations/{reservation_id}/release",
                                           json={"reason": reason})
 

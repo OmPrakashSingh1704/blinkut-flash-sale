@@ -78,7 +78,7 @@ class PaymentProvider(metaclass=Singleton):
                 headers = {"content-type": "application/json", "x-signature": webhook_signer.sign(raw)}
                 if cid:
                     headers["x-correlation-id"] = cid
-                r = await service_client.http.post(url, content=raw, headers=headers, timeout=5)
+                r = await service_client.post_raw(url, raw, headers, internal=False)
                 if r.status_code < 300:
                     return
                 log.warning("webhook rejected", status=r.status_code, attempt=attempt, order_id=event.order_id)

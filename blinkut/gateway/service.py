@@ -3,11 +3,10 @@ backpressure, forwarding, and the eval setup hook. Holds no state of its own."""
 
 import uuid
 
-import httpx
 from fastapi.responses import Response
 
 from ..common.config import settings
-from ..common.http import HttpError, service_client
+from ..common.http import HttpError, UpstreamResponse, service_client
 from ..common.log import log
 from ..common.metrics import metrics
 from ..common.redisx import redis
@@ -78,7 +77,7 @@ class UpstreamProxy(metaclass=Singleton):
     def __init__(self) -> None:
         self._inflight = 0
 
-    def _relay(self, r: httpx.Response) -> Response:
+    def _relay(self, r: UpstreamResponse) -> Response:
         headers = {k: v for k, v in r.headers.items() if k.lower() in self.PASS_HEADERS}
         return Response(r.content, status_code=r.status_code, headers=headers,
                         media_type=r.headers.get("content-type", "application/json"))
@@ -102,8 +101,7 @@ class UpstreamProxy(metaclass=Singleton):
     async def forward_raw(self, base: str, path: str, raw: bytes, headers: dict) -> Response:
         """Byte-for-byte, for signed webhooks."""
         try:
-            r = await service_client.http.post(base + path, content=raw, headers=service_client.headers(headers),
-                                               timeout=5)
+            r = await service_client.post_raw(base + path, raw, headers)
         except Exception:
             raise HttpError(503, "UPSTREAM_UNAVAILABLE", headers={"Retry-After": "1"})
         return self._relay(r)

@@ -3,11 +3,13 @@ service-to-service calls."""
 
 import asyncio
 import hmac
+import json as jsonlib
 import uuid
 from collections.abc import Awaitable, Callable
 from contextlib import asynccontextmanager
+from dataclasses import dataclass
 
-import httpx
+import aiohttp
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response
@@ -30,17 +32,37 @@ class HttpError(Exception):
         self.headers = headers or {}
 
 
+@dataclass(frozen=True, slots=True)
+class UpstreamResponse:
+    """What callers need from another service's answer, read in full."""
+    status_code: int
+    content: bytes
+    headers: dict[str, str]  # lower-case names
+
+    def json(self):
+        return jsonlib.loads(self.content)
+
+
 class ServiceClient(metaclass=Singleton):
     """The one pooled HTTP client for calls to other services. Carries the internal
-    token and the correlation ID on every call."""
+    token and the correlation ID on every call.
+
+    aiohttp rather than httpx: under load httpx's pool scans every open connection
+    per request and retries a failing optional import each time, which made it
+    the gateway's main CPU cost."""
 
     def __init__(self) -> None:
-        self._client: httpx.AsyncClient | None = None
+        self._client: aiohttp.ClientSession | None = None
+        self._loop: asyncio.AbstractEventLoop | None = None
 
     @property
-    def http(self) -> httpx.AsyncClient:
-        if self._client is None or self._client.is_closed:
-            self._client = httpx.AsyncClient(limits=httpx.Limits(max_connections=500, max_keepalive_connections=200))
+    def http(self) -> aiohttp.ClientSession:
+        loop = asyncio.get_running_loop()
+        if self._client is None or self._client.closed or self._loop is not loop:
+            self._loop = loop  # a session belongs to one event loop (tests start a new one each time)
+            self._client = aiohttp.ClientSession(
+                connector=aiohttp.TCPConnector(limit=500, limit_per_host=0, keepalive_timeout=30, ttl_dns_cache=300),
+                skip_auto_headers=("User-Agent",), raise_for_status=False)
         return self._client
 
     def headers(self, extra: dict | None = None) -> dict:
@@ -50,15 +72,31 @@ class ServiceClient(metaclass=Singleton):
             send["x-correlation-id"] = cid
         return send
 
+    async def _send(self, method: str, url: str, *, timeout: float, **kwargs) -> UpstreamResponse:
+        async with self.http.request(method, url, timeout=aiohttp.ClientTimeout(total=timeout), **kwargs) as r:
+            body = await r.read()
+            return UpstreamResponse(r.status, body, {k.lower(): v for k, v in r.headers.items()})
+
     async def call(self, base_url: str, path: str, *, method: str | None = None, json: object = None,
-                   headers: dict | None = None, params: dict | None = None, timeout: float = 2.0) -> httpx.Response:
-        return await self.http.request(method or ("GET" if json is None else "POST"), base_url + path,
-                                       json=json, params=params, headers=self.headers(headers), timeout=timeout)
+                   headers: dict | None = None, params: dict | None = None, timeout: float = 2.0) -> UpstreamResponse:
+        send = self.headers(headers)
+        data = None
+        if json is not None:
+            data = jsonlib.dumps(json, separators=(",", ":")).encode()
+            send["content-type"] = "application/json"
+        return await self._send(method or ("GET" if json is None else "POST"), base_url + path,
+                                timeout=timeout, data=data, params=params, headers=send)
+
+    async def post_raw(self, url: str, raw: bytes, headers: dict, *, timeout: float = 5.0,
+                       internal: bool = True) -> UpstreamResponse:
+        """Sends the bytes exactly as given (signed webhooks)."""
+        return await self._send("POST", url, timeout=timeout, data=raw,
+                                headers=self.headers(headers) if internal else headers)
 
     async def close(self) -> None:
-        if self._client is not None:
-            await self._client.aclose()
-            self._client = None
+        if self._client is not None and self._loop is asyncio.get_running_loop():
+            await self._client.close()
+        self._client = None
 
 
 service_client = ServiceClient()
