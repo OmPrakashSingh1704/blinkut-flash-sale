@@ -29,6 +29,8 @@ fi
 grep -q '^SITE_ADDRESS=' .env && sed -i "s/^SITE_ADDRESS=.*/SITE_ADDRESS=$HOST/" .env || echo "SITE_ADDRESS=$HOST" >> .env
 grep -q '^EVAL_ENABLED=1' .env || echo "EVAL_ENABLED=1" >> .env
 sudo docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build --remove-orphans
+# The Caddyfile is a single-file mount; git replaces the file, so restart Caddy to read the new one.
+sudo docker compose -f docker-compose.yml -f docker-compose.prod.yml restart caddy
 sudo docker image prune -f >/dev/null
 REMOTE
 
