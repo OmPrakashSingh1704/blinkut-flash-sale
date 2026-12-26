@@ -1,0 +1,82 @@
+x-service: &service
+  build: .
+  env_file: .env
+  restart: unless-stopped
+  depends_on:
+    migrate:
+      condition: service_completed_successfully
+    redis:
+      condition: service_healthy
+
+services:
+  postgres:
+    image: postgres:16
+    environment:
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: blinkut
+    command: ["postgres", "-c", "max_connections=300"]
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 2s
+      retries: 30
+
+  redis:
+    image: redis:7
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes: [redisdata:/data]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      retries: 30
+
+  migrate:
+    build: .
+    env_file: .env
+    command: ["python", "-m", "tools.migrate"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  gateway:
+    <<: *service
+    command: ["uvicorn", "blinkut.gateway.app:app", "--host", "0.0.0.0", "--port", "3000"]
+    environment:
+      CATALOG_URL: http://catalog:3001
+      INVENTORY_URL: http://inventory:3002
+      CHECKOUT_URL: http://checkout:3003
+    ports: ["3000:3000"]
+
+  catalog:
+    <<: *service
+    command: ["uvicorn", "blinkut.catalog.app:app", "--host", "0.0.0.0", "--port", "3001"]
+
+  inventory:
+    <<: *service
+    command: ["uvicorn", "blinkut.inventory.app:app", "--host", "0.0.0.0", "--port", "3002"]
+
+  checkout:
+    <<: *service
+    command: ["uvicorn", "blinkut.checkout.app:app", "--host", "0.0.0.0", "--port", "3003"]
+    environment:
+      CATALOG_URL: http://catalog:3001
+      INVENTORY_URL: http://inventory:3002
+      PAYMENT_URL: http://payment-mock:3004
+      CHECKOUT_URL: http://checkout:3003
+
+  payment-mock:
+    <<: *service
+    command: ["uvicorn", "blinkut.payment_mock.app:app", "--host", "0.0.0.0", "--port", "3004"]
+
+  notifier:
+    <<: *service
+    command: ["python", "-m", "blinkut.notifier.main"]
+
+  prometheus:
+    image: prom/prometheus:v3.1.0
+    volumes: [./ops/prometheus.yml:/etc/prometheus/prometheus.yml:ro]
+    ports: ["9090:9090"]
+
+volumes:
+  pgdata:
+  redisdata:

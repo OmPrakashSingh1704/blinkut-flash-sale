@@ -1,0 +1,6 @@
+global:
+  scrape_interval: 5s
+scrape_configs:
+  - job_name: blinkut
+    static_configs:
+      - targets: ["gateway:3000", "catalog:3001", "inventory:3002", "checkout:3003", "payment-mock:3004"]
