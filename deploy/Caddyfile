@@ -25,6 +25,13 @@
 		minimum_length 512
 	}
 
+	# Classic key exchanges only. Under load CloudFront opens many connections, and a
+	# CPU profile showed handshakes at ~18% of Caddy's time; the post-quantum hybrid
+	# (X25519MLKEM768) costs noticeably more per handshake than X25519.
+	tls {
+		curves x25519 secp256r1
+	}
+
 	handle /grafana* {
 		reverse_proxy grafana:3000
 	}

@@ -9,13 +9,17 @@ services:
     environment:
       SITE_ADDRESS: ${SITE_ADDRESS:?set SITE_ADDRESS in .env}
       GATEWAY_MAX_INFLIGHT: ${GATEWAY_MAX_INFLIGHT:-256}
-      # Go collects garbage harder as it nears this, instead of growing into swap.
-      GOMEMLIMIT: 200MiB
+      # Garbage collection: at 5x the live heap (GOGC=400) or at 300 MiB, whichever
+      # comes first. A 200 MiB limit sat just above Caddy's live heap under load
+      # (one set of buffers per CDN connection) and a CPU profile showed ~60% of
+      # Caddy's time in nonstop collection.
+      GOGC: "400"
+      GOMEMLIMIT: 300MiB
     volumes:
       - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
       - caddydata:/data
     depends_on: [gateway]
-    deploy: { resources: { limits: { memory: 320m } } }
+    deploy: { resources: { limits: { memory: 400m } } }
 
   gateway:
     ports: !reset []
