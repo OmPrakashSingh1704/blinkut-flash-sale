@@ -12,6 +12,7 @@ SSH=(ssh -i "$KEY_FILE" -o StrictHostKeyChecking=accept-new -o ConnectTimeout=20
 PRIVATE_IP_CMD="ip -4 route get 1.1.1.1 | grep -oP 'src \\K\\S+'"
 APP_PRIVATE_IP="" OBS_PRIVATE_IP=""
 if [ -n "${OBS_INSTANCE:-}" ]; then
+  export AWS_DEFAULT_REGION="${AWS_REGION:-ap-southeast-2}"  # the only region the account's organization allows
   OBS_PRIVATE_IP=$(${AWS:-aws} ec2 describe-instances --instance-ids "$OBS_INSTANCE" \
                    --query 'Reservations[0].Instances[0].PrivateIpAddress' --output text)
   OBS_PROXY="${OBS_SSH_PROXY//%i/$OBS_INSTANCE}"
