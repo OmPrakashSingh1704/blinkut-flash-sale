@@ -56,7 +56,9 @@
 	# Never refused here. Checkout and payment webhooks are bounded by stock (only
 	# holders can check out); product pages are bounded by the CDN, which asks for
 	# each page about once a second per edge, and the gateway answers them from Redis.
-	@uncapped expression `path('/api/checkout', '/api/v1/checkout', '/api/payments/webhook', '/api/v1/payments/webhook') || (method('GET') && path('/api/stores/*/products', '/api/v1/stores/*/products'))`
+	# The war room too (its page, and its data: one Redis read): it must keep working
+	# during exactly the rush the cap is for.
+	@uncapped expression `path('/api/checkout', '/api/v1/checkout', '/api/payments/webhook', '/api/v1/payments/webhook') || (method('GET') && path('/api/stores/*/products', '/api/v1/stores/*/products', '/api/live', '/api/v1/live', '/warroom'))`
 	handle @uncapped {
 		reverse_proxy {$GATEWAYS:gateway:3000} {
 			import to_gateway
