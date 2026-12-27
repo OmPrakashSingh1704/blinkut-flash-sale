@@ -46,9 +46,10 @@ done
 
 echo "== settings (.env) on the edge server, copied to the others"
 # ssh joins its arguments into one command line: quote them, or empty ones vanish.
-"${EDGE[@]}" bash -s -- "$(printf '%q ' "$HOST" "${PUBLIC_URL:-}" "$EDGE_IP" "$DB_IP" "$APP_IP" "$APP2_IP")" <<'REMOTE'
+# CARTO_API_KEY (optional): the war room's basemap key. Kept in the servers' .env, never in git.
+"${EDGE[@]}" bash -s -- "$(printf '%q ' "$HOST" "${PUBLIC_URL:-}" "$EDGE_IP" "$DB_IP" "$APP_IP" "$APP2_IP" "${CARTO_API_KEY:-}")" <<'REMOTE'
 set -euo pipefail
-HOST="$1"; PUBLIC_URL="$2"; EDGE_IP="$3"; DB_IP="$4"; APP_IP="$5"; APP2_IP="$6"
+HOST="$1"; PUBLIC_URL="$2"; EDGE_IP="$3"; DB_IP="$4"; APP_IP="$5"; APP2_IP="$6"; CARTO_API_KEY="${7:-}"
 cd ~/app
 if [ ! -f .env ]; then
   # Secrets are generated on the servers and never leave them.
@@ -58,6 +59,10 @@ if [ ! -f .env ]; then
 fi
 grep -q '^SITE_ADDRESS=' .env && sed -i "s/^SITE_ADDRESS=.*/SITE_ADDRESS=$HOST/" .env || echo "SITE_ADDRESS=$HOST" >> .env
 grep -q '^EVAL_ENABLED=1' .env || echo "EVAL_ENABLED=1" >> .env
+if [ -n "$CARTO_API_KEY" ]; then
+  [[ "$CARTO_API_KEY" =~ ^[A-Za-z0-9_-]{8,128}$ ]] || { echo "CARTO_API_KEY has unexpected characters" >&2; exit 1; }
+  sed -i '/^CARTO_API_KEY=/d' .env; echo "CARTO_API_KEY=$CARTO_API_KEY" >> .env
+fi
 grep -q '^OPS_TOKEN=[0-9a-f]\{48\}$' .env || { sed -i '/^OPS_TOKEN=/d' .env; echo "OPS_TOKEN=$(openssl rand -hex 24)" >> .env; }
 grep -q '^GRAFANA_ADMIN_PASSWORD=[0-9a-f]\{24\}$' .env || { sed -i '/^GRAFANA_ADMIN_PASSWORD=/d' .env; echo "GRAFANA_ADMIN_PASSWORD=$(openssl rand -hex 12)" >> .env; }
 PUBLIC="${PUBLIC_URL:-https://$HOST}"

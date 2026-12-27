@@ -43,6 +43,18 @@ class Placement(unittest.TestCase):
         self.assertEqual(live.sale_of("w0401_store_001"), "w0401_store")
 
 
+class WarroomPage(unittest.TestCase):
+    def test_basemap_key_inserted_only_if_plain(self):
+        from blinkut.common.config import settings
+        from blinkut.gateway.app import _warroom_page
+        with mock.patch.object(settings, "carto_api_key", "abc_123-XYZ_key"):
+            self.assertIn(b'const CARTO_KEY = "abc_123-XYZ_key"', _warroom_page())
+        with mock.patch.object(settings, "carto_api_key", 'x";alert(1);//'):
+            self.assertIn(b'const CARTO_KEY = ""', _warroom_page())
+        with mock.patch.object(settings, "carto_api_key", ""):
+            self.assertIn(b'const CARTO_KEY = ""', _warroom_page())
+
+
 class Plan(unittest.TestCase):
     """Forecast and rebalancing, on hand-made numbers."""
 

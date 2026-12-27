@@ -7,6 +7,7 @@ we don't serve gets 400. A future v2 gets its own router at /api/v2.
 """
 
 import os
+import re
 from pathlib import Path
 
 os.environ.setdefault("SERVICE_NAME", "gateway")
@@ -187,7 +188,15 @@ app = create_app("Blinkut Flash Sale API", internal_auth=False, use_db=False, de
                  shed_on_queue_time=True, never_shed=NEVER_SHED)
 app.include_router(v1, prefix="/api/v1", tags=["v1"])
 
-WARROOM = (Path(__file__).parent / "warroom.html").read_bytes()
+def _warroom_page() -> bytes:
+    """The page, with the basemap key (if set) put in. Only a plain key is accepted, so
+    nothing from the environment can turn into markup or script."""
+    page = (Path(__file__).parent / "warroom.html").read_text(encoding="utf-8")
+    key = settings.carto_api_key if re.fullmatch(r"[A-Za-z0-9_-]{8,128}", settings.carto_api_key) else ""
+    return page.replace("__CARTO_API_KEY__", key).encode()
+
+
+WARROOM = _warroom_page()
 
 
 @app.get("/warroom", include_in_schema=False)

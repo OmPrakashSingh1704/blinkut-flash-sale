@@ -34,6 +34,8 @@ class Settings(metaclass=Singleton):
         self.pg_command_timeout_s = _int("PG_COMMAND_TIMEOUT_S", 10)
         self.redis_url = _str("REDIS_URL", "redis://localhost:6379/0")
         self.redis_timeout_s = _float("REDIS_TIMEOUT_S", 0.5)
+        # The war room's map tiles (CARTO basemaps). Optional; sent to browsers, so not a secret.
+        self.carto_api_key = os.environ.get("CARTO_API_KEY", "")
 
         # Service addresses and secrets
         self.catalog_url = _str("CATALOG_URL", "http://localhost:3001")
