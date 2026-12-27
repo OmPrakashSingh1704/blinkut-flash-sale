@@ -129,7 +129,7 @@ curl -X POST https://d2g91dbyo2ja5t.cloudfront.net/api/cart/reserve -H "Authoriz
 | GET | `/api/orders/:id` | `CONFIRMED` once paid |
 | POST | `/api/eval/setup` | test hook, only with `EVAL_ENABLED=1` |
 | GET | `/api/v1/live` | the live sale: stock per store, sell-out forecast, suggested transfers and restocks (public, read-only) |
-| GET | `/warroom` | the war room: a live map of the sale ([live](https://d2g91dbyo2ja5t.cloudfront.net/warroom)) |
+| GET | `/warroom` | the war room: a live map of the sale ([live](https://d2g91dbyo2ja5t.cloudfront.net/warroom)); map tiles use `CARTO_API_KEY` if set (deploy with `CARTO_API_KEY=... bash deploy/aws_deploy_cluster.sh ...`; it is kept in the servers' `.env`) |
 
 **Versioning.** Every route is served at `/api/v1/...` and at `/api/...`; the unversioned paths are kept because the contract fixes them, and they mean v1. Every response carries `API-Version: 1`. A client can send `API-Version` to ask for a version; one we don't serve gets 400 `UNSUPPORTED_API_VERSION`. A breaking change would add `/api/v2` alongside v1.
 

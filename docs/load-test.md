@@ -51,6 +51,26 @@ CPU sampled 2 minutes into the last run:
 | 18 | About 8 Redis calls and up to 5 Postgres round trips per purchase. | One statement per step (reserve 5 → 1, webhook 5 → 1, confirms 4 → 1); the gateway's three checks in one Lua script; prices cached in process; `hiredis`; the outbox sends stored JSON as is; catalog pages retired once per store per batch; responses built once with orjson. 272 → 315 checkouts/s. |
 | 19 | Uvicorn closed idle connections after 5 s, shorter than the clients' keep-alive, so some requests failed on a connection the server had just closed. | Server keep-alive 75 s. |
 
+### With the live sale board on, and a sell-out (27 Dec, later)
+
+| Run | Checkouts/s | Requests/s | p95 | Errors | Result |
+|---|---|---|---|---|---|
+| Same checkout test after adding the live board, alerts and the sold-out fallback | 304 | 1,105 | 1.9 s | **0.000%** (0 of 270,553) | 74,466 checkouts; 0 oversold, every unit accounted for |
+| Sell-out: 100 stores × 20 products × **20** units (40,000), buyers ask for the nearest store (`NEAREST=1`), 3 min | 245 | 1,057 | 1.9 s | 0.001% (1 checkout 503) | **39,797 of 40,000 units sold**; 5,447 of 45,358 checkouts (12%) were sales saved at a nearby store; 0 oversold |
+
+The 304 vs 315 checkouts/s is within the run-to-run spread of this test (the same layout earlier measured 209–223). In the sell-out run, sampled from `/api/v1/live`:
+- At 60 s: 18,012 units/min selling, and 1,905 items forecast to sell out within 5 minutes. Transfers were suggested, e.g. 1 × `prod_15` from `store_034` to `store_024`, 11.1 km.
+- At 160 s: 256 units left, 1,898 items sold out.
+- `ItemsSellingOutSoon` fired, and inventory's Postgres check reported 0 stock rows out of range throughout.
+
+Sold-out reserves by outcome (Prometheus):
+
+| Outcome | Reserves |
+|---|---|
+| Saved at a nearby store | 5,459 |
+| Sold out at every nearby store too | 14,684 |
+| Tried nearby stores, but they had just sold out (`missed`) | 502 |
+
 ## Setup for the single-server runs
 
 | | |
